@@ -1,0 +1,61 @@
+# Seismo Analytic
+
+Open tools for seismic site characterisation: horizontal-to-vertical spectral ratios from earthquakes (EHVSR)
+and ambient noise (MHVSR), with lognormal statistics, Cox et al. (2020) window rejection and the SESAME (2004)
+criteria. A Python package (`seismoanalytic/`) holds the science; `app.py` is a Streamlit web interface on top.
+
+The web app has five tabs: Data (waveforms, Fourier spectra with five smoothing methods, acceleration /
+velocity / displacement with PGA, PGV, PGD and GMRotD50/I50), Ground motion (response spectra, GMRotD50/I50
+spectra, Arias / Husid plot, durations, CAV, spectrum intensities), Fourier spectra, HVSR (MHVSR and EHVSR,
+SESAME, Cox et al. 2020 rejection) and About and methods. Inversion and Vs30 are planned.
+
+## Run it on your Mac
+
+```bash
+cd ~/Desktop/Code-Growth/seismo-analytic
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt pytest
+python -m pytest -q                 # HVSR, ground-motion and app smoke tests
+streamlit run app.py                # opens http://localhost:8501 in the browser
+```
+
+In the app: upload the E, N and Z files of one or more recordings (MiniSEED, SAC, IRIS TSPAIR, or a text file
+with E N Z columns), or use the synthetic demo. Several recordings can be uploaded at once; files are grouped
+into 3-component records by station, instrument and start time.
+
+## Check against the z05 notebook
+
+```bash
+python scripts/validate_station.py CMCA HN
+```
+
+Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0, A0 and SESAME results next to
+`z-HVSR_v05_all/HVSR_station_summary.csv`.
+
+## Package layout
+
+| Module | Contents | From |
+| --- | --- | --- |
+| `io.py` | MiniSEED/SAC (ObsPy), TSPAIR, text readers; grouping into 3-component records | Combined §2 |
+| `processing.py` | Calibration, detrend, zero-phase bandpass, Hampel despike, instrument-aware band | Combined §3 |
+| `spectra.py` | Konno–Ohmachi weights from FFT bins to a log grid; smoothed spectra | z05 §1 |
+| `hvsr.py` | `HVSRConfig`; MHVSR windows with anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME | z05 §0, §1, §3 |
+| `picking.py` | Automatic P (STA/LTA + AIC on Z) and S (AIC on the horizontals) picks; theoretical first P and S from a catalogue event (USGS) with iasp91 | new |
+| `synthetic.py` | Noise with a known resonance, for tests and the demo | new |
+
+## References
+
+- Konno, K. & Ohmachi, T. (1998). Ground-motion characteristics estimated from spectral ratio between horizontal
+  and vertical components of microtremor. BSSA 88(1), 228–241.
+- SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
+- Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). A statistical representation and frequency-domain
+  window-rejection algorithm for single-station HVSR measurements. GJI 221(3), 2170–2183.
+
+## How to cite
+
+See `CITATION.cff` (GitHub shows a "Cite this repository" button). A DOI will be added with the first archived release.
+
+## Licence
+
+MIT, see `LICENSE`. Seismic data used during development are not included and are not redistributed.

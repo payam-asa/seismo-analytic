@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use Seismo Analytic in your research, please cite it as below."
+title: "Seismo Analytic: open tools for HVSR site characterisation and ground-motion intensity measures"
+type: software
+authors:
+  - family-names: Asadinia
+    given-names: Payam
+version: 0.1.0
+date-released: 2026-11-08
+license: MIT
+keywords:
+  - HVSR
+  - site characterisation
+  - ground motion
+  - response spectra
+  - seismology
+  - earthquake engineering
+repository-code: "https://github.com/payam-asa/seismo-analytic"

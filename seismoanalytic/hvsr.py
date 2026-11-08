@@ -1,0 +1,294 @@
+"""Horizontal-to-vertical spectral ratio: earthquake (EHVSR) and ambient-noise (MHVSR) curves,
+lognormal statistics, Cox et al. (2020) window rejection, peak picking and the SESAME (2004) criteria.
+
+Ported from z05PYM_HVSR_EHVSR_MHVSR_Stations.ipynb (sections 0, 1 and 3). The notebook's global settings
+are the fields of `HVSRConfig`; the defaults are the notebook's values.
+"""
+from __future__ import annotations
+
+import warnings
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.signal import detrend, find_peaks
+
+from .spectra import log_grid, smoothed_spectra
+
+
+@dataclass
+class HVSRConfig:
+    # spectra
+    f_min: float = 0.05
+    f_max: float = 25.0
+    n_freq: int = 250
+    ko_b: float = 20.0                    # Konno-Ohmachi bandwidth (Ornthammarath et al. 2023)
+    h_combine: str = "geometric"          # "geometric" sqrt(E*N), "quadratic" sqrt((E²+N²)/2), "total" sqrt(E²+N²)
+    h_use: str | None = None              # None = combine E and N; "E" or "N" = that component only
+    taper: float = 0.05                   # Tukey taper fraction
+    # peaks and statistics
+    peak_fmin: float = 0.1
+    peak_fmax: float = 20.0
+    peak_amin: float = 2.0                # a peak needs H/V >= this (SESAME clear-peak amplitude)
+    peak_prom: float = 1.25               # ... and must stand this factor above its neighbouring troughs
+    peak_sep: float = 1.5                 # secondary peak at least this factor away from f0
+    min_curves: int = 3                   # mean curve only where >= this many curves are valid
+    fdwra_n: float = 2.0                  # Cox et al. (2020): reject curves with f0 outside mean ± n·σ_ln
+    # MHVSR (ambient noise)
+    noise_win_s: float = 100.0            # SESAME needs f0 > 10 / window length
+    noise_overlap: float = 0.5
+    transient_max: float = 3.0            # reject a window whose loudest 1-s RMS > this × its median 1-s RMS
+    noise_min_cycles: float = 10.0        # frequencies below this / window length are masked
+    # EHVSR (earthquake)
+    eq_windows: dict = field(default_factory=lambda: {"S": 60.0, "S_coda": None})   # s after (S - s_pre_s); None = to end
+    s_pre_s: float = 1.0
+    s_min_s: float = 20.0
+    edge_s: float = 2.0
+    p_pad_s: float = 5.0                  # pre-P noise ends this many s before P
+    noise_min_s: float = 20.0
+    snr_min: float = 5.0                  # spectral SNR on every component
+    eq_min_cycles: float = 5.0
+
+    @property
+    def grid(self) -> np.ndarray:
+        return log_grid(self.f_min, self.f_max, self.n_freq)
+
+    @property
+    def comps(self) -> str:
+        return "ENZ" if self.h_use is None else self.h_use + "Z"
+
+
+# ---------------------------------------------------------------- basic H/V
+def combine_h(e, n, mode: str = "geometric"):
+    if mode == "geometric":
+        return np.sqrt(e * n)
+    if mode == "quadratic":
+        return np.sqrt((e ** 2 + n ** 2) / 2.0)
+    if mode == "total":
+        return np.sqrt(e ** 2 + n ** 2)
+    raise ValueError(mode)
+
+
+def hv_of(spec: dict, cfg: HVSRConfig) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        h = combine_h(spec["E"], spec["N"], cfg.h_combine) if cfg.h_use is None else spec[cfg.h_use]
+        return h / spec["Z"]
+
+
+def pick_f0(curve, cfg: HVSRConfig, fmin=None, fmax=None, interior=False):
+    """(f0, A0) = largest finite H/V in fmin..fmax. interior=True: (nan, nan) if that maximum sits on the edge
+    of the usable band (the true peak is then outside the band where the curve has signal)."""
+    g = cfg.grid
+    fmin = cfg.peak_fmin if fmin is None else fmin
+    fmax = cfg.peak_fmax if fmax is None else fmax
+    band = (g >= fmin) & (g <= fmax) & np.isfinite(curve)
+    if not band.any():
+        return np.nan, np.nan
+    k = np.flatnonzero(band)[np.argmax(curve[band])]
+    if interior and (k == 0 or k == len(g) - 1 or not (band[k - 1] and band[k + 1])):
+        return np.nan, np.nan
+    return g[k], curve[k]
+
+
+def curve_peaks(curve, cfg: HVSRConfig) -> list:
+    """All clear peaks of a curve, highest first: list of dict(f, A, prom)."""
+    g = cfg.grid
+    ok = np.isfinite(curve) & (g >= cfg.peak_fmin) & (g <= cfg.peak_fmax) & (curve > 0)
+    idx = np.flatnonzero(ok)
+    out = []
+    for run in (np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(idx) else []):
+        if len(run) < 3:
+            continue
+        pk, pr = find_peaks(np.log(curve[run]), prominence=np.log(cfg.peak_prom))
+        out += [dict(f=g[run[p]], A=curve[run[p]], prom=float(np.exp(q)))
+                for p, q in zip(pk, pr["prominences"]) if curve[run[p]] >= cfg.peak_amin]
+    return sorted(out, key=lambda d: -d["A"])
+
+
+def peak_summary(curve, cfg: HVSRConfig) -> dict:
+    """f0 / A0 (highest clear peak), secondary peak, lowest clear peak."""
+    pk = curve_peaks(curve, cfg)
+    f_max, A_max = pick_f0(curve, cfg)
+    if not pk:                              # flat curve (rock site): no f0
+        return dict(f0_Hz=np.nan, A0=np.nan, n_peaks=0, f_max_Hz=f_max, A_max=A_max,
+                    f_sec_Hz=np.nan, A_sec=np.nan, f_low_Hz=np.nan, A_low=np.nan)
+    f0, A0 = pk[0]["f"], pk[0]["A"]
+    sec = next((p for p in pk[1:] if abs(np.log(p["f"] / f0)) >= np.log(cfg.peak_sep)), None)
+    low = min(pk, key=lambda p: p["f"])
+    return dict(f0_Hz=f0, A0=A0, n_peaks=len(pk), f_max_Hz=f_max, A_max=A_max,
+                f_sec_Hz=sec["f"] if sec else np.nan, A_sec=sec["A"] if sec else np.nan,
+                f_low_Hz=low["f"], A_low=low["A"])
+
+
+# ---------------------------------------------------------------- statistics
+def log_stats(curves, min_curves: int = 3):
+    """Lognormal mean and ±1σ across curves (NaN = masked); frequencies with < min_curves valid curves -> NaN.
+    Returns (mean, mean·e^-σ, mean·e^+σ, σ_ln, n_valid)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        L = np.log(np.asarray(curves, float))
+        n = np.isfinite(L).sum(axis=0)
+        mu, sd = np.nanmean(L, axis=0), np.nanstd(L, axis=0, ddof=1)
+    mu[n < min_curves], sd[n < min_curves] = np.nan, np.nan
+    return np.exp(mu), np.exp(mu - sd), np.exp(mu + sd), sd, n
+
+
+def fdwra(curves, cfg: HVSRConfig, max_iter: int = 50) -> np.ndarray:
+    """Frequency-domain window rejection (Cox et al. 2020) on the per-curve f0. Returns a boolean keep mask.
+    Curves without an interior f0 are kept (they still carry a valid band)."""
+    f0 = np.array([pick_f0(c, cfg, interior=True)[0] for c in curves])
+    keep = np.isfinite(f0)
+    for _ in range(max_iter):
+        if keep.sum() < 3:
+            break
+        ln = np.log(f0[keep])
+        mu, sd = ln.mean(), ln.std(ddof=1)
+        new = np.isfinite(f0) & (np.abs(np.log(np.where(np.isfinite(f0), f0, 1.0)) - mu) <= cfg.fdwra_n * sd + 1e-12)
+        if (new == keep).all():
+            break
+        keep = new
+    return keep | ~np.isfinite(f0)
+
+
+def sesame_check(hv, hv_lo, hv_hi, curves, win_len, n_win, cfg: HVSRConfig, f0=None):
+    """SESAME (2004): reliability (3/3 required) and clear peak (5 of 6 required), tested at f0.
+    Returns (reliability list, clear-peak list, f0, A0); each list holds (text, passed)."""
+    g = cfg.grid
+    if f0 is None or not np.isfinite(f0):
+        f0, A0 = pick_f0(hv, cfg)
+    else:
+        A0 = hv[np.argmin(abs(g - f0))]
+    if not np.isfinite(f0):
+        return [], [], f0, A0
+    sigA = hv_hi / hv
+    band = (g > 0.5 * f0) & (g < 2.0 * f0) & np.isfinite(sigA)
+    max_sig = sigA[band].max() if band.any() else np.nan
+    sig_lim = 2.0 if f0 > 0.5 else 3.0
+    nc = win_len * n_win * f0
+    rel = [(f"f0 > 10/lw ({f0:.3f} > {10 / win_len:.3f})", f0 > 10.0 / win_len),
+           (f"nc = lw·nw·f0 > 200 (nc = {nc:.0f})", nc > 200),
+           (f"σA < {sig_lim:.0f} in [f0/2, 2f0] (max {max_sig:.2f})", bool(max_sig < sig_lim))]
+    lo_ = (g >= f0 / 4) & (g < f0) & np.isfinite(hv)
+    hi_ = (g > f0) & (g <= 4 * f0) & np.isfinite(hv)
+    c1 = bool(lo_.any() and (hv[lo_] < A0 / 2).any())
+    c2 = bool(hi_.any() and (hv[hi_] < A0 / 2).any())
+    c3 = bool(A0 > 2)
+    f_up, f_dn = pick_f0(hv_hi, cfg, f0 / 2, 2 * f0)[0], pick_f0(hv_lo, cfg, f0 / 2, 2 * f0)[0]
+    c4 = bool(abs(f_up - f0) <= 0.05 * f0 and abs(f_dn - f0) <= 0.05 * f0)
+    f_win = np.array([pick_f0(c, cfg, f0 / 2, 2 * f0, interior=True)[0] for c in curves])
+    f_win = f_win[np.isfinite(f_win)]
+    sig_f = f_win.std(ddof=1) if len(f_win) > 1 else 0.0
+    eps, theta = ((0.25, 3.0) if f0 < 0.2 else (0.20, 2.5) if f0 < 0.5 else (0.15, 2.0) if f0 < 1.0
+                  else (0.10, 1.78) if f0 < 2.0 else (0.05, 1.58))
+    eps *= f0
+    c5 = bool(sig_f < eps)
+    c6 = bool(sigA[np.argmin(abs(g - f0))] < theta)
+    clear = [("A(f⁻) < A0/2 somewhere in [f0/4, f0]", c1), ("A(f⁺) < A0/2 somewhere in [f0, 4f0]", c2),
+             (f"A0 > 2 (A0 = {A0:.2f})", c3),
+             (f"peaks of mean·σ^±1 within 5% of f0 ({f_dn:.3f} / {f_up:.3f} Hz)", c4),
+             (f"σf < ε(f0) ({sig_f:.3f} < {eps:.3f})", c5), (f"σA(f0) < θ(f0) (θ = {theta})", c6)]
+    return rel, clear, f0, A0
+
+
+# ---------------------------------------------------------------- curves from records
+def noise_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
+    """MHVSR: H/V curves of all transient-free windows between samples a and b.
+    Returns (curves, n_rejected_by_anti_trigger)."""
+    g = cfg.grid
+    n_win = int(round(cfg.noise_win_s * fs))
+    step = max(1, int(round(n_win * (1 - cfg.noise_overlap))))
+    blk = max(int(fs), 1)
+    curves, n_rej = [], 0
+    for s in range(a, b - n_win + 1, step):
+        seg = {c: data[c][s:s + n_win] for c in "ENZ"}
+        loud = False
+        for c in cfg.comps:                  # anti-trigger: a 1-s burst much louder than the window's typical level
+            x = detrend(seg[c])
+            r = np.sqrt((x[:len(x) // blk * blk].reshape(-1, blk) ** 2).mean(axis=1))
+            med = np.median(r)
+            if med <= 0 or r.max() > cfg.transient_max * med:
+                loud = True
+                break
+        if loud:
+            n_rej += 1
+            continue
+        hv = hv_of(smoothed_spectra(seg, 1.0 / fs, g, cfg.ko_b, cfg.taper), cfg)
+        hv[g < cfg.noise_min_cycles / cfg.noise_win_s] = np.nan
+        curves.append(hv)
+    return curves, n_rej
+
+
+def mhvsr_curves(data: dict, fs: float, cfg: HVSRConfig, t0: float | None = None, t1: float | None = None):
+    """Noise windows over [t0, t1] s of a record (default: whole record minus the edges)."""
+    n, edge = len(data["Z"]), int(cfg.edge_s * fs)
+    a = edge if t0 is None else max(edge, int(t0 * fs))
+    b = n - edge if t1 is None else min(n - edge, int(t1 * fs))
+    if b - a < cfg.noise_win_s * fs:
+        return [], 0
+    return noise_windows(data, fs, a, b, cfg)
+
+
+def ehvsr_curves(data: dict, fs: float, tp: float, ts: float, cfg: HVSRConfig):
+    """Earthquake H/V of one record: one curve per window in cfg.eq_windows (S, S + coda), masked where the
+    spectral SNR against the pre-P noise is below cfg.snr_min. Times tp, ts in s from the record start.
+    Returns ({window: curve}, info)."""
+    g = cfg.grid
+    n, edge = len(data["Z"]), int(cfg.edge_s * fs)
+    curves, info = {}, {}
+    n0, n1 = edge, int((tp - cfg.p_pad_s) * fs)
+    if n1 - n0 < cfg.noise_min_s * fs:
+        info["note"] = f"pre-P noise only {(n1 - n0) / fs:.0f} s (need {cfg.noise_min_s:g} s)"
+        return curves, info
+    nspec = smoothed_spectra({c: data[c][n0:n1] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper)
+    for w, dur in cfg.eq_windows.items():
+        s0 = max(int((ts - cfg.s_pre_s) * fs), edge)
+        s1 = n - edge if dur is None else min(s0 + int(dur * fs), n - edge)
+        T = (s1 - s0) / fs
+        if T < cfg.s_min_s:
+            info[f"{w}_note"] = f"window only {T:.0f} s"
+            continue
+        spec = smoothed_spectra({c: data[c][s0:s1] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            snr = np.min([spec[c] / nspec[c] for c in cfg.comps], axis=0)
+        valid = (snr >= cfg.snr_min) & (g >= cfg.eq_min_cycles / T) & (g >= 3.0 / ((n1 - n0) / fs))
+        hv = hv_of(spec, cfg)
+        hv[~valid] = np.nan
+        info[f"{w}_win_s"] = round(T, 1)
+        if valid.sum() < 5:
+            info[f"{w}_note"] = f"SNR < {cfg.snr_min:g} almost everywhere"
+            continue
+        info[f"{w}_band_Hz"] = f"{g[valid].min():.2f}-{g[valid].max():.2f}"
+        curves[w] = hv
+    return curves, info
+
+
+# ---------------------------------------------------------------- one curve type at one site
+def site_stats(curves, win_len: float, cfg: HVSRConfig):
+    """Mean curve, peaks, per-curve f0 statistics and SESAME for one curve type (z05 `station_stats`).
+    Returns (summary dict, detail dict) or None when no curve has a finite value."""
+    curves = np.array(curves, float)
+    if curves.ndim != 2 or not len(curves):
+        return None
+    keep = fdwra(curves, cfg)
+    hv, lo, hi, sd, n = log_stats(curves[keep], cfg.min_curves)
+    if not np.isfinite(hv).any():
+        return None
+    pk = peak_summary(hv, cfg)
+    f0 = pk["f0_Hz"] if np.isfinite(pk["f0_Hz"]) else pk["f_max_Hz"]
+    f_near = np.array([pick_f0(c, cfg, f0 / 2, 2 * f0, interior=True)[0] for c in curves[keep]])
+    fn = f_near[np.isfinite(f_near)] if np.isfinite(pk["f0_Hz"]) else np.array([])
+    rel, clear, _, _ = sesame_check(hv, lo, hi, curves[keep], win_len, int(keep.sum()), cfg, f0)
+    n_rel, n_clear = sum(p for _, p in rel), sum(p for _, p in clear)
+    summary = dict(n_curves=len(curves), n_kept=int(keep.sum()), n_f0_curves=len(fn), window_s=win_len, **pk,
+                   T0_s=1 / pk["f0_Hz"] if np.isfinite(pk["f0_Hz"]) else np.nan,
+                   f0_curves_lnmean_Hz=np.exp(np.log(fn).mean()) if len(fn) else np.nan,
+                   f0_curves_sigma_ln=np.log(fn).std(ddof=1) if len(fn) > 1 else np.nan,
+                   sesame_reliable=f"{n_rel}/3", sesame_clear=f"{n_clear}/6",
+                   reliable=n_rel == 3, clear_peak=n_clear >= 5)
+    detail = dict(freqs=cfg.grid, curves=curves, keep=keep, hv=hv, lo=lo, hi=hi, sigma_ln=sd, n=n,
+                  reliability=rel, clear=clear)
+    return summary, detail
+
+
+def depth_from_f0(f0: float, vs: float) -> float:
+    """Single layer over half-space: H = Vs / (4 f0)."""
+    return vs / (4.0 * f0)

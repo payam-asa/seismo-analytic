@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.DS_Store
+# never commit seismic data that is not yours to share
+data/
+*.mseed
+*.sac
+scripts/validation_*.csv
+scripts/_*.png
+# local backups and unrelated files
+*.bak*
+*.zip

@@ -1,0 +1,867 @@
+"""Seismo Analytic web app. Run locally:  streamlit run app.py"""
+from __future__ import annotations
+
+import io
+import json
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from plotly.subplots import make_subplots
+
+from seismoanalytic import __version__
+from seismoanalytic.hvsr import HVSRConfig, depth_from_f0, ehvsr_curves, mhvsr_curves, site_stats
+from seismoanalytic.intensity import (G as G_ACC, arias_buildup, asi, default_periods, horizontal_spectra,
+                                      housner_si, response_spectra, time_domain_ims)
+from seismoanalytic.io import read_any
+from seismoanalytic.motion import QUANTITIES, horizontal_measures, motion, recorded_quantity, units
+from seismoanalytic.picking import _band, find_events, pick_ps
+from seismoanalytic.processing import default_band, process
+from seismoanalytic.spectra import (SMOOTHERS, TAPERS, fourier, log_grid, smooth_spectrum, smoothed_spectra,
+                                    taper_window, thin_loglog)
+from seismoanalytic.synthetic import noise_with_resonance
+
+st.set_page_config(page_title="Seismo Analytic", page_icon="〰️", layout="wide")
+COLORS = {"E": "#1f77b4", "N": "#2ca02c", "Z": "#d62728"}
+COMP_NAMES = {"N": "North-South", "E": "East-West", "Z": "Z (Vertical)"}
+MOTION_COLORS = {"acceleration": "#222222", "velocity": "#1f4fd1", "displacement": "#d62728"}
+
+
+# ------------------------------------------------------------------ data loading
+@st.cache_data(show_spinner="Reading files…")
+def load_uploaded(payload: tuple, fs_text: float | None):
+    return read_any(list(payload), fs_text)
+
+
+@st.cache_data
+def load_demo(f0: float, a0: float, minutes: int):
+    return [noise_with_resonance(f0=f0, a0=a0, duration_s=minutes * 60, seed=1, transients=3)]
+
+
+@st.cache_data(show_spinner="Processing…")
+def processed(_rec, key, calib, do_detrend, band, despike):
+    return process(_rec.data, _rec.fs, calib, do_detrend, band, despike=despike)
+
+
+@st.cache_data(show_spinner="Picking P and S…")
+def auto_picks(_data, fs, key):
+    p = pick_ps(_data, fs)
+    r2 = lambda v: round(float(v), 2) if v is not None and np.isfinite(v) else np.nan  # noqa: E731
+    return dict(P=r2(p.p), S=r2(p.s), quality=p.quality, dist=r2(round(p.distance_km)) if np.isfinite(p.distance_km)
+                else np.nan, note=p.note)
+
+
+@st.cache_data(show_spinner="Response spectra of both horizontals (and GMRot)…")
+def hspec_cached(_an, _ae, dt, periods_t, damping, with_rot, key):
+    return horizontal_spectra(_an, _ae, dt, np.array(periods_t), damping, with_rot)
+
+
+@st.cache_data(show_spinner="Response spectrum…")
+def spec_cached(_a, dt, periods_t, damping, key):
+    s_ = response_spectra(_a, dt, np.array(periods_t), damping)
+    return {k: s_[k] for k in ("SD", "SV", "SA", "PSV", "PSA")}
+
+
+@st.cache_data
+def tdi_cached(_a, dt, thr, cav_thr, key):
+    return time_domain_ims(_a, dt, thr, cav_thr)
+
+
+@st.cache_data(show_spinner="Fourier spectra…")
+def fourier_cached(_x, dt, key):
+    return fourier(_x, dt)
+
+
+@st.cache_data(show_spinner="Smoothing the spectra…")
+def smooth_cached(_f, _a, method, param, n_points, key):
+    return smooth_spectrum(_f, _a, method, param, n_points)
+
+
+@st.cache_data(show_spinner="Rotating horizontals…")
+def horiz_cached(_ns, _ew, key):
+    return horizontal_measures(_ns, _ew)
+
+
+@st.cache_data(show_spinner="Integrating…")
+def motion_cached(_x, fs, recorded, f_hp, key):
+    return motion(_x, fs, recorded, f_hp)
+
+
+def sci(x: float, digits: int = 2) -> str:
+    """Readable number: plain for 0.01-9999, else a x 10^n with superscript exponent."""
+    if not np.isfinite(x) or x == 0:
+        return f"{x:g}"
+    if 0.01 <= abs(x) < 1e4:
+        return f"{x:.{digits + 1}g}"
+    m, e = f"{x:.{digits - 1}e}".split("e")
+    sup = str(int(e)).translate(str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"))
+    return f"{m}×10{sup}"
+
+
+def pick_band(x, fs):
+    return _band(x, fs, 1.0, 10.0)
+
+
+def decimate_for_plot(x, fs, max_pts=4000):
+    step = max(1, len(x) // max_pts)
+    return np.arange(0, len(x), step) / fs, x[::step]
+
+
+with st.sidebar:
+    st.title("Seismo Analytic")
+    st.caption(f"v{__version__} · HVSR and site characterisation")
+    source = st.radio("Data", ["Upload files", "Synthetic demo"], horizontal=True)
+    records = []
+    if source == "Upload files":
+        files = st.file_uploader("MiniSEED, SAC, TSPAIR or text (E N Z columns)", accept_multiple_files=True)
+        fs_text = st.number_input("Sample rate for text files without a time column (Hz)", value=100.0, min_value=0.1)
+        if files:
+            payload = tuple((f.name, f.getvalue()) for f in files)
+            try:
+                records = load_uploaded(payload, fs_text)
+            except Exception as e:  # noqa: BLE001
+                st.error(f"Could not read the files: {e}")
+            if files and not records:
+                st.warning("No complete 3-component record found. Upload E, N and Z of the same recording.")
+            used = {str(s) for r in records for s in r.source}
+            unused = [f.name for f in files if f.name not in used]
+            if records and unused:
+                st.warning(f"{len(unused)} file(s) not used (no matching E, N and Z with the same start time): "
+                           + ", ".join(unused[:6]) + (" …" if len(unused) > 6 else ""))
+            if records:
+                st.success(f"{len(records)} record(s) from {len(files)} file(s)")
+    else:
+        st.info("Synthetic noise with a known resonance, plus 3 transients. For testing only.")
+        f0d = st.number_input("True f0 (Hz)", 0.1, 20.0, 1.0)
+        a0d = st.number_input("True A0", 1.0, 20.0, 4.0)
+        mins = st.slider("Length (min)", 10, 60, 30)
+        records = load_demo(f0d, a0d, mins)
+
+    st.divider()
+    st.subheader("Processing")
+    sens = st.number_input("Calibration factor (counts per m/s, or per m/s² for accelerometers)", value=1.0,
+                           min_value=1e-12, format="%.6g", key="sens",
+                           help="Type the value from your station sheet as it is, e.g. 3000000000 for a broadband "
+                                "HH channel or 1020000 for an HN accelerometer. The app divides the counts by it. "
+                                "1 = leave the data in counts.")
+    calib = 1.0 / sens                       # units per count, used everywhere below
+    if sens == 1.0:
+        st.caption("Data in counts (no calibration factor set).")
+    elif sens < 1.0:
+        st.warning(f"{sens:.4g} is very small for a calibration factor. Station sheets list counts per unit "
+                   "(e.g. 3000000000). Enter that number as it is, not 1 / value.")
+    else:
+        st.caption(f"Counts ÷ {sens:.6g} → m/s (velocimeter) or m/s² (accelerometer).")
+    do_detrend = st.checkbox("Linear detrend", True)
+    use_bp = st.checkbox("Zero-phase bandpass", False,
+                         help="Off by default: the same filter on all components cancels in H/V. "
+                              "Turn on for waveform viewing.")
+    pref0 = records[0].prefix if records else ""
+    lo_d, hi_d = default_band(pref0)
+    band = None
+    if use_bp:
+        c1, c2 = st.columns(2)
+        band = (c1.number_input("Low (Hz)", value=lo_d, min_value=0.001), c2.number_input("High (Hz)", value=hi_d))
+    despike = st.checkbox("Hampel despike", False)
+
+if not records:
+    st.title("Seismo Analytic")
+    st.markdown("Upload the E, N and Z files of one or more recordings in the sidebar, or try the synthetic demo.")
+    st.stop()
+
+proc = [processed(r, (r.label, r.n, r.fs, tuple(r.source)), calib, do_detrend, band, despike) for r in records]
+labels = [f"{i + 1}. {r.label or 'record'} ({r.duration / 60:.1f} min, {r.fs:g} Hz)" for i, r in enumerate(records)]
+
+tab_data, tab_gm, tab_spec, tab_hv, tab_about = st.tabs(["1 · Data", "2 · Ground motion", "3 · Fourier spectra",
+                                                         "4 · HVSR", "About and methods"])
+
+# ------------------------------------------------------------------ 1. data
+with tab_data:
+    st.subheader(f"{len(records)} record(s)")
+    st.dataframe(pd.DataFrame([dict(station=r.station, instrument=r.prefix, start=r.starttime, fs_Hz=r.fs,
+                                    duration_s=round(r.duration, 1), files=", ".join(map(str, r.source)))
+                               for r in records]), width="stretch", hide_index=True)
+    k = st.selectbox("Show record", range(len(records)), format_func=lambda i: labels[i], key="wf")
+    view = st.radio("View", ["Three components", "Acceleration · velocity · displacement"], horizontal=True,
+                    key="view")
+    if view == "Three components":
+        c1, c2, c3 = st.columns([1, 1, 1.4])
+        show_fft = c1.checkbox("Show Fourier spectrum", True, key="d_fft")
+        show_ko = c2.checkbox("Smooth the spectrum", True, key="d_ko", disabled=not show_fft)
+        overlay = c3.checkbox("Also show the 3 components on one plot", False, key="d_ovl", disabled=not show_fft)
+        c1, c2, c3 = st.columns([1.4, 1, 1])
+        on_ = show_fft and show_ko
+        sm_method = c1.selectbox("Smoothing method", list(SMOOTHERS), key="d_smm", disabled=not on_)
+        p_lab, p_def, p_min, p_max, p_help = SMOOTHERS[sm_method]
+        ko_bw = c2.number_input(p_lab, p_min, p_max, p_def, key=f"d_smp_{sm_method}", disabled=not on_, help=p_help)
+        ko_np = int(c3.number_input("Output points", 50, 2000, 300, step=50, key="d_konp", disabled=not on_,
+                                    help="Log-spaced frequencies the smoothed spectrum is evaluated at."))
+        sm_lab = f"{sm_method}, {p_lab.split(' (')[0].lower()} {ko_bw:g}" + (" Hz" if "(Hz)" in p_lab else "")
+        rk_, dt_ = records[k], 1.0 / records[k].fs
+        dkey = (labels[k], calib, do_detrend, band, despike)
+        if show_fft:
+            fig = make_subplots(rows=3, cols=2, column_widths=[0.6, 0.4], horizontal_spacing=0.08,
+                                vertical_spacing=0.05, shared_xaxes="columns",
+                                subplot_titles=("Waveform", "Fourier spectrum", "", "", "", ""))
+        else:
+            fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.03)
+        peak_rows = []
+        for j, c in enumerate("NEZ"):
+            t, y = decimate_for_plot(proc[k][c], rk_.fs)
+            fig.add_trace(go.Scattergl(x=t, y=y, name=COMP_NAMES[c], line=dict(width=0.8, color=COLORS[c])),
+                          row=j + 1, col=1)
+            fig.update_yaxes(title_text=COMP_NAMES[c], row=j + 1, col=1)
+            if not show_fft:
+                continue
+            f_, a_ = fourier_cached(proc[k][c], dt_, dkey + (c,))
+            ft, at_ = thin_loglog(f_, a_)
+            fig.add_trace(go.Scattergl(x=ft, y=at_, name="Original", line=dict(width=0.7, color="#222222"),
+                                       showlegend=j == 0, legendgroup="orig"), row=j + 1, col=2)
+            row = {"Component": COMP_NAMES[c], "Original peak": a_.max(), "at freq (Hz)": f_[int(np.argmax(a_))]}
+            if show_ko:
+                fs_, as_ = smooth_cached(f_, a_, sm_method, ko_bw, ko_np, dkey + (c,))
+                fig.add_trace(go.Scatter(x=fs_, y=as_, name=f"Smoothed ({sm_lab})",
+                                         line=dict(width=2.2, color="#d62728"), showlegend=j == 0,
+                                         legendgroup="ko"), row=j + 1, col=2)
+                row.update({"Smoothed peak": as_.max(), "at freq (Hz) ": fs_[int(np.argmax(as_))]})
+            fig.update_xaxes(type="log", row=j + 1, col=2)
+            fig.update_yaxes(type="log", exponentformat="power", row=j + 1, col=2)
+            peak_rows.append(row)
+        fig.update_xaxes(title_text="Time (s)", row=3, col=1)
+        if show_fft:
+            fig.update_xaxes(title_text="Frequency (Hz)", row=3, col=2)
+            fig.update_layout(height=640, margin=dict(l=40, r=10, t=30, b=40),
+                              legend=dict(x=0.99, xanchor="right", y=1.0, yanchor="bottom", orientation="h"))
+        else:
+            fig.update_layout(height=520, showlegend=False, margin=dict(l=40, r=10, t=10, b=40))
+        st.plotly_chart(fig, width="stretch")
+        if show_fft and overlay:
+            fo = go.Figure()
+            for c in "NEZ":
+                f_, a_ = fourier_cached(proc[k][c], dt_, dkey + (c,))
+                ft, at_ = thin_loglog(f_, a_)
+                fo.add_trace(go.Scattergl(x=ft, y=at_, name=COMP_NAMES[c], opacity=0.55 if show_ko else 1.0,
+                                          line=dict(width=0.8, color=COLORS[c]), legendgroup=c))
+                if show_ko:
+                    fs_, as_ = smooth_cached(f_, a_, sm_method, ko_bw, ko_np, dkey + (c,))
+                    fo.add_trace(go.Scatter(x=fs_, y=as_, name=f"{COMP_NAMES[c]} smoothed", legendgroup=c,
+                                            line=dict(width=2.6, color=COLORS[c])))
+            fo.update_layout(title=dict(text="Fourier spectra (3-component)", font=dict(size=15)), height=520,
+                             xaxis=dict(type="log", title="Frequency (Hz)"),
+                             yaxis=dict(type="log", title="Fourier amplitude", exponentformat="power"),
+                             margin=dict(l=50, r=10, t=40, b=40), legend=dict(x=0.01, y=0.01, yanchor="bottom"))
+            st.plotly_chart(fo, width="stretch")
+        if show_fft:
+            pk_df = pd.DataFrame(peak_rows)
+            show_pk = pk_df.copy()
+            for col in pk_df.columns[1:]:
+                show_pk[col] = [f"{v:.4f}" if "freq" in col else sci(v, 6) for v in pk_df[col]]
+            st.dataframe(show_pk, hide_index=True, width="stretch")
+            u_sig = units(recorded_quantity(rk_.prefix), calibrated=calib != 1.0)[recorded_quantity(rk_.prefix)]
+            st.caption(f"Fourier amplitude |FFT|·dt of the processed record as plotted (units: {u_sig}·s), "
+                       "5 % cosine taper, DC removed. The spectrum is drawn with a min/max reduction per log-frequency "
+                       "bin for speed; peaks in the table use every FFT bin."
+                       + (f" Smoothing: {sm_lab}, evaluated at {ko_np} log-spaced frequencies, window normalised over "
+                          "all FFT bins." if show_ko else ""))
+            st.download_button("Download peak table (CSV)",
+                               f"# {rk_.label}; calibration factor {sens:g} counts per unit"
+                               + (f"; smoothing {sm_lab}, {ko_np} points" if show_ko else "") + "\n"
+                               + pk_df.to_csv(index=False), file_name=f"fourier_peaks_{rk_.station}.csv")
+    else:
+        rk = records[k]
+        c1, c2, c3 = st.columns(3)
+        comp = c1.selectbox("Component", list("NEZ"), format_func=COMP_NAMES.get, key="mcomp")
+        rq = c2.selectbox("Sensor records", QUANTITIES, index=QUANTITIES.index(recorded_quantity(rk.prefix)),
+                          key=f"rq{k}", help="Guessed from the channel code: HN/EN = accelerometer (acceleration), "
+                                             "HH/BH/EH/SH = seismometer (velocity). Change it if the guess is wrong.")
+        f_hp = c3.number_input("Baseline high-pass (Hz)", 0.0, 10.0, float(band[0]) if band else float(lo_d),
+                               key="fhp", help="Applied after each integration to remove the drift that "
+                                               "integration builds up from offsets and long-period noise. 0 = detrend only.")
+        mo = motion_cached(proc[k][comp], rk.fs, rq, f_hp, (labels[k], comp, calib, do_detrend, band, despike))
+        un = units(rq, calibrated=calib != 1.0)
+        fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04)
+        for j, q in enumerate(QUANTITIES):
+            t, y = decimate_for_plot(mo[q], rk.fs)
+            fig.add_trace(go.Scattergl(x=t, y=y, name=q, line=dict(width=0.8, color=MOTION_COLORS[q])),
+                          row=j + 1, col=1)
+            fig.update_yaxes(title_text=f"{q.capitalize()} ({un[q]})", row=j + 1, col=1)
+        fig.update_xaxes(title_text="Time (s)", row=3, col=1)
+        fig.update_layout(height=620, showlegend=False, margin=dict(l=60, r=10, t=30, b=40),
+                          title=dict(text=f"{COMP_NAMES[comp]} · {rk.label}", font=dict(size=14)))
+        st.plotly_chart(fig, width="stretch")
+        pk = {q: float(np.max(np.abs(mo[q]))) for q in QUANTITIES}
+        m = st.columns(3)
+        m[0].metric(f"PGA ({un['acceleration']})", f"{pk['acceleration']:.4g}")
+        m[1].metric(f"PGV ({un['velocity']})", f"{pk['velocity']:.4g}")
+        m[2].metric(f"PGD ({un['displacement']})", f"{pk['displacement']:.4g}")
+        if calib != 1.0:
+            G = 9.80665
+            st.markdown(f"**PGA ≈ {sci(pk['acceleration'] * 100)} cm/s² (gal) ≈ {sci(pk['acceleration'] / G)} g**")
+        # ---- table: every component + horizontal combinations
+        mkey = (labels[k], rq, f_hp, calib, do_detrend, band, despike)
+        mall = {c: motion_cached(proc[k][c], rk.fs, rq, f_hp, (labels[k], c, calib, do_detrend, band, despike))
+                for c in "NEZ"}
+        hz = horiz_cached(mall["N"], mall["E"], mkey)
+        peaks = {COMP_NAMES[c]: {q: float(np.max(np.abs(mall[c][q]))) for q in QUANTITIES} for c in "NEZ"}
+        peaks.update({d: v for d, v in hz.items() if not d.startswith("_")})
+        cal = calib != 1.0
+        rows, raw = [], []
+        for name, v in peaks.items():
+            r_ = {"Component / combination": name, f"PGA ({un['acceleration']})": sci(v["acceleration"], 4)}
+            w_ = {"component": name, f"PGA_{un['acceleration']}": v["acceleration"]}
+            if cal:
+                r_["PGA (gal)"], r_["PGA (g)"] = sci(v["acceleration"] * 100, 4), sci(v["acceleration"] / 9.80665, 4)
+                w_["PGA_gal"], w_["PGA_g"] = v["acceleration"] * 100, v["acceleration"] / 9.80665
+            r_[f"PGV ({un['velocity']})"], w_[f"PGV_{un['velocity']}"] = sci(v["velocity"], 4), v["velocity"]
+            if cal:
+                r_["PGV (cm/s)"], w_["PGV_cm/s"] = sci(v["velocity"] * 100, 4), v["velocity"] * 100
+            r_[f"PGD ({un['displacement']})"], w_[f"PGD_{un['displacement']}"] = sci(v["displacement"], 4), v["displacement"]
+            rows.append(r_)
+            raw.append(w_)
+        st.markdown("**Peak values: components and horizontal combinations**")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        band_txt = f"{band[0]:g}–{band[1]:g} Hz bandpass" if band else "no bandpass"
+        st.caption(f"Horizontal combinations use North-South and East-West; Z (Vertical) is reported separately. "
+                   f"GMRotD50 and GMRotI50 (Boore et al. 2006): rotation 0–89° in 1° steps; GMRotI50 angle "
+                   f"{hz['_angle_deg']:g}°, chosen across PGA, PGV and PGD (Boore et al. use response-spectral "
+                   f"periods). Processing: {band_txt}, {f_hp:g} Hz baseline high-pass.")
+        meta = (f"# {rk.label}; sensor records {rq}; calibration factor {sens:g} counts per unit; {band_txt}; "
+                f"baseline high-pass {f_hp:g} Hz; GMRotI50 angle {hz['_angle_deg']:g} deg\n")
+        st.download_button("Download table (CSV)", meta + pd.DataFrame(raw).to_csv(index=False),
+                           file_name=f"peaks_{rk.station}_{rk.prefix}_{str(rk.starttime).replace(':', '')}.csv")
+        st.caption(f"Recorded quantity: {rq}. The others are derived (integration with a {f_hp:g} Hz high-pass "
+                   "after each step, or differentiation)."
+                   + ("" if calib != 1.0 else " Set the calibration in the sidebar to get physical units."))
+
+# ------------------------------------------------------------------ 2. ground motion
+with tab_gm:
+    st.subheader("Ground-motion intensity measures")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    kg = c1.selectbox("Record", range(len(records)), format_func=lambda i: labels[i], key="gm_rec")
+    rg = records[kg]
+    rqg = c2.selectbox("Sensor records", QUANTITIES, index=QUANTITIES.index(recorded_quantity(rg.prefix)),
+                       key=f"gm_rq{kg}", help="Same guess as in 1 · Data (HH/BH/EH = velocity, HN = acceleration).")
+    f_hpg = c3.number_input("Baseline high-pass (Hz)", 0.0, 10.0, float(band[0]) if band else float(lo_d),
+                            key="gm_fhp", help="Applied after each integration / to the acceleration used here.")
+    with st.expander("Settings: response spectra, durations, spectrum intensities", expanded=False):
+        c1, c2, c3, c4 = st.columns(4)
+        damp = c1.number_input("Damping (%)", 0.5, 30.0, 5.0, key="gm_damp") / 100.0
+        t_min = c2.number_input("Shortest period (s)", 0.005, 1.0, 0.01, format="%.3f", key="gm_tmin")
+        t_max = c3.number_input("Longest period (s)", 1.0, 20.0, 10.0, key="gm_tmax")
+        n_per = int(c4.number_input("Number of periods", 20, 300, 100, key="gm_nper"))
+        c1, c2, c3, c4 = st.columns(4)
+        thr_g = c1.number_input("Bracketed-duration threshold (g)", 0.0001, 1.0, 0.05, format="%.4f", key="gm_thr")
+        cav_thr = c2.number_input("CAV5 threshold (cm/s²)", 0.1, 100.0, 5.0, key="gm_cavthr")
+        si_rng = c3.slider("Housner SI period range (s)", 0.05, 5.0, (0.1, 2.5), key="gm_si")
+        asi_rng = c4.slider("ASI period range (s)", 0.02, 2.0, (0.1, 0.5), key="gm_asi")
+        do_rot = st.checkbox("Compute GMRotD50 and GMRotI50 spectra (about 10–15 s on a 15-min, 200-Hz record; "
+                             "cached afterwards)", True, key="gm_rot")
+    cal_g = calib != 1.0
+    if not cal_g:
+        st.warning("No calibration set: values are in counts. Thresholds in g and cm/s², Arias intensity and the "
+                   "g / gal conversions only make sense after calibration (sidebar).")
+    fsg, dtg = rg.fs, 1.0 / rg.fs
+    gkey = (labels[kg], calib, do_detrend, band, despike, rqg, f_hpg)
+    mot = {c: motion_cached(proc[kg][c], fsg, rqg, f_hpg, (labels[kg], c, calib, do_detrend, band, despike))
+           for c in "NEZ"}
+    acc = {c: mot[c]["acceleration"] for c in "NEZ"}
+    periods = default_periods(t_min, t_max, n_per)
+    hs = hspec_cached(acc["N"], acc["E"], dtg, tuple(periods), damp, do_rot, gkey)
+    spec = {"North-South": hs["North-South"], "East-West": hs["East-West"],
+            "Z (Vertical)": spec_cached(acc["Z"], dtg, tuple(periods), damp, gkey + ("Z",)),
+            "Geometric mean": hs["Geometric mean"], "Envelope": hs["Envelope"]}
+    if do_rot:
+        spec["GMRotD50"], spec["GMRotI50"] = hs["GMRotD50"], hs["GMRotI50"]
+    ung = units(rqg, calibrated=cal_g)
+    ua, uv, ud = ung["acceleration"], ung["velocity"], ung["displacement"]
+    CURVE_COL = {"North-South": COLORS["N"], "East-West": COLORS["E"], "Z (Vertical)": COLORS["Z"],
+                 "Geometric mean": "#111111", "Envelope": "#8c564b", "GMRotD50": "#1f4fd1", "GMRotI50": "#d62728"}
+
+    # ---- A. response spectra
+    st.markdown("#### Response spectra (Nigam & Jennings 1969)")
+    c1, c2 = st.columns([3, 1])
+    show = c1.multiselect("Curves", list(spec), default=["North-South", "East-West", "Geometric mean"], key="gm_curves")
+    true_too = c2.checkbox("Also true SA and SV (dashed)", False, key="gm_true")
+    ylog = c2.checkbox("Log y axis", False, key="gm_ylog")
+    fig = make_subplots(rows=1, cols=3, horizontal_spacing=0.07,
+                        subplot_titles=(f"Acceleration ({ua})", f"Velocity ({uv})", f"Displacement ({ud})"))
+    for name in show:
+        s_, col = spec[name], CURVE_COL[name]
+        if name.startswith("GMRot"):
+            fig.add_trace(go.Scatter(x=periods, y=s_["SA"], name=f"{name} (SA)", legendgroup=name,
+                                     line=dict(color=col, width=2.2, dash="dash" if name.endswith("I50") else "solid")),
+                          row=1, col=1)
+            continue
+        for j, q in enumerate(("PSA", "PSV", "SD")):
+            fig.add_trace(go.Scatter(x=periods, y=s_[q], name=name, legendgroup=name, showlegend=j == 0,
+                                     line=dict(color=col, width=1.8)), row=1, col=j + 1)
+        if true_too:
+            for j, q in enumerate(("SA", "SV")):
+                fig.add_trace(go.Scatter(x=periods, y=s_[q], name=f"{name} {q}", legendgroup=name, showlegend=False,
+                                         line=dict(color=col, width=1.1, dash="dash")), row=1, col=j + 1)
+    for j in (1, 2, 3):
+        fig.update_xaxes(type="log", title_text="Period (s)", row=1, col=j)
+        if ylog:
+            fig.update_yaxes(type="log", row=1, col=j)
+    fig.update_layout(height=430, margin=dict(l=40, r=10, t=40, b=40), legend=dict(orientation="h", y=-0.25))
+    st.plotly_chart(fig, width="stretch")
+    st.caption(f"{damp * 100:g} % damping, {n_per} periods from {t_min:g} to {t_max:g} s. Solid = pseudo spectra "
+               "(PSA = ω²·SD, PSV = ω·SD); dashed = true peaks SA, SV. Geometric mean = √(NS·EW) at each period, "
+               "as recorded; envelope = max(NS, EW). GMRot curves are SA and appear in the acceleration panel only.")
+
+    # ---- B. GMRotD50 / GMRotI50
+    if do_rot:
+        st.markdown("#### Rotation-dependent and -independent spectra: GMRotD50 and GMRotI50 (Boore et al. 2006)")
+        ang = hs["_angle_deg"]
+        c1, c2 = st.columns([3, 2])
+        fig = go.Figure([
+            go.Scatter(x=periods, y=hs["GMRotD50"]["SA"], name="GMRotD50", line=dict(color="#1f4fd1", width=2.5)),
+            go.Scatter(x=periods, y=hs["GMRotI50"]["SA"], name="GMRotI50",
+                       line=dict(color="#d62728", width=2.5, dash="dash")),
+            go.Scatter(x=periods, y=hs["Geometric mean"]["SA"], name="Geometric mean (as recorded)",
+                       line=dict(color="gray", width=1.2, dash="dot"))])
+        fig.update_layout(xaxis=dict(type="log", title="Period (s)"), yaxis=dict(title=f"SA ({ua})"), height=420,
+                          margin=dict(l=40, r=10, t=10, b=40), legend=dict(x=0.99, xanchor="right", y=0.99))
+        c1.plotly_chart(fig, width="stretch")
+        key_T = [t for t in (0.01, 0.1, 0.2, 0.3, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0) if t_min <= t <= t_max]
+        li = lambda y: np.interp(np.log(key_T), np.log(periods), y)  # noqa: E731
+        kt = {"Geometric mean": li(hs["Geometric mean"]["SA"]), "GMRotD50": li(hs["GMRotD50"]["SA"]),
+              "GMRotI50": li(hs["GMRotI50"]["SA"])}
+        c2.markdown(f"**GMRotI50 angle: {ang:.0f}°**")
+        c2.dataframe(pd.DataFrame({"T (s)": [f"{t:g}" for t in key_T],
+                                   **{f"{k} SA": [sci(v, 4) for v in vals] for k, vals in kt.items()},
+                                   "D50 / I50": [f"{a / b:.3f}" if b > 0 else "–"
+                                                 for a, b in zip(kt["GMRotD50"], kt["GMRotI50"])]}),
+                     hide_index=True, width="stretch")
+        c2.caption("SA at key periods (log interpolation; T = 0.01 s ≈ PGA). Rotation 0–179° in 1° steps. "
+                   "GMRotD50 = median over angles at each period; GMRotI50 = one angle for all periods, the one "
+                   "minimising Σ(GM(θ,T)/GMRotD50(T) − 1)².")
+
+    # ---- C. durations and energy
+    st.markdown("#### Durations and energy: Arias build-up (Husid plot)")
+    thr_ms2, cav_ms2 = thr_g * G_ACC, cav_thr / 100.0
+    tdi = {c: tdi_cached(acc[c], dtg, thr_ms2, cav_ms2, gkey + (c,)) for c in "NEZ"}
+    cd = st.radio("Component on the top panel", list("NEZ"), format_func=COMP_NAMES.get, horizontal=True, key="gm_dc")
+    d_ = tdi[cd]
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.55, 0.45])
+    t, y = decimate_for_plot(acc[cd], fsg, 6000)
+    fig.add_trace(go.Scattergl(x=t, y=y, name=f"{COMP_NAMES[cd]} acceleration", showlegend=False,
+                               line=dict(width=0.7, color=COLORS[cd])), row=1, col=1)
+    if np.nanmax(np.abs(acc[cd])) >= 0.5 * thr_ms2:   # draw threshold only if the signal comes near it
+        for sgn in (1, -1):
+            fig.add_hline(y=sgn * thr_ms2, line=dict(color="orange", dash="dash", width=1), row=1, col=1)
+    else:   # otherwise the ±threshold lines would squash the trace to a flat line
+        fig.add_annotation(text=f"±{thr_g:g} g threshold ({thr_ms2:.3g} {ua}) not reached: lines hidden",
+                           xref="x domain", yref="y domain", x=0.01, y=0.98, showarrow=False,
+                           font=dict(size=11, color="orange"), row=1, col=1)
+    if np.isfinite(d_["_tb0"]):
+        fig.add_vrect(x0=d_["_tb0"], x1=d_["_tb1"], fillcolor="orange", opacity=0.12, line_width=0, row=1, col=1,
+                      annotation_text="bracketed", annotation_position="top left")
+    if np.isfinite(d_["_t5"]):
+        fig.add_vrect(x0=d_["_t5"], x1=d_["_t95"], fillcolor="green", opacity=0.10, line_width=0, row=2, col=1,
+                      annotation_text=f"D5–95 {COMP_NAMES[cd]}", annotation_position="top left")
+    for c in "NEZ":
+        ia = arias_buildup(acc[c], dtg)
+        t, y = decimate_for_plot(ia / ia[-1] if ia[-1] > 0 else ia, fsg, 6000)
+        fig.add_trace(go.Scattergl(x=t, y=y, name=COMP_NAMES[c], line=dict(width=1.6, color=COLORS[c])), row=2, col=1)
+    for lv in (0.05, 0.75, 0.95):
+        fig.add_hline(y=lv, line=dict(color="gray", dash="dot", width=1), row=2, col=1)
+    fig.update_yaxes(title_text=f"Acceleration ({ua})", row=1, col=1)
+    fig.update_yaxes(title_text="Normalised Arias", range=[0, 1.03], row=2, col=1)
+    fig.update_xaxes(title_text="Time (s)", row=2, col=1)
+    fig.update_layout(height=540, margin=dict(l=50, r=10, t=10, b=40), legend=dict(orientation="h", y=-0.15))
+    st.plotly_chart(fig, width="stretch")
+    st.caption(f"Orange dashed = ±{thr_g:g} g bracketed-duration threshold; dotted lines = 5, 75 and 95 % of the "
+               "Arias intensity (significant durations D5–75 and D5–95).")
+
+    # ---- D. summary table
+    st.markdown("#### All intensity measures")
+    hz_g = horiz_cached(mot["N"], mot["E"], (labels[kg], rqg, f_hpg, calib, do_detrend, band, despike))
+    COLS = ["North-South", "East-West", "Z (Vertical)", "Geometric mean (H)", "GMRotD50", "GMRotI50"]
+    cc = {"North-South": "N", "East-West": "E", "Z (Vertical)": "Z"}
+    u_ = lambda s_: s_ if cal_g else "counts-based"  # noqa: E731
+    table = []
+
+    def add(name, unit, vals):
+        table.append({"Intensity measure": name, "Unit": unit, **{k: vals.get(k, np.nan) for k in COLS}})
+
+    for q, lab, un_ in (("acceleration", "PGA", ua), ("velocity", "PGV", uv), ("displacement", "PGD", ud)):
+        v = {k: float(np.max(np.abs(mot[c][q]))) for k, c in cc.items()}
+        v.update({"Geometric mean (H)": hz_g["Geometric mean (as recorded)"][q],
+                  "GMRotD50": hz_g["GMRotD50"][q], "GMRotI50": hz_g["GMRotI50"][q]})
+        add(lab, un_, v)
+        if q == "acceleration" and cal_g:
+            add("PGA", "g", {k: x / G_ACC for k, x in v.items()})
+    for nm, un_ in (("Bracketed duration", "s"), ("Uniform duration", "s"), ("Significant duration D5-95", "s"),
+                    ("Significant duration D5-75", "s"), ("Arias intensity", u_("m/s")), ("CAV", u_("m/s")),
+                    ("CAV5", u_("m/s")), ("Arms (whole record)", ua), ("Arms (D5-95 window)", ua)):
+        v = {k: tdi[c][nm] for k, c in cc.items()}
+        v["Geometric mean (H)"] = float(np.sqrt(v["North-South"] * v["East-West"]))
+        add(nm, un_, v)
+    for nm, un_, q, rng_, fn in ((f"Housner SI ({si_rng[0]:g}–{si_rng[1]:g} s)", u_("m"), "PSV", si_rng, housner_si),
+                                 (f"ASI ({asi_rng[0]:g}–{asi_rng[1]:g} s)", u_("m/s"), "PSA", asi_rng, asi)):
+        v = {k: fn(periods, spec[k][q], *rng_) for k in cc}
+        v["Geometric mean (H)"] = fn(periods, spec["Geometric mean"][q], *rng_)
+        add(nm, un_, v)
+    tab_df = pd.DataFrame(table)
+    show_df = tab_df.copy()
+    for k in COLS:
+        show_df[k] = [("–" if not np.isfinite(x) else sci(x, 4)) for x in tab_df[k]]
+    st.dataframe(show_df, hide_index=True, width="stretch")
+    band_g = f"{band[0]:g}-{band[1]:g} Hz bandpass" if band else "no bandpass"
+    st.caption("Horizontal combinations use North-South and East-West. For PGA/PGV/PGD, GMRotD50/I50 rotate the time "
+               "series (0–89°); for durations and energy the horizontal value is √(NS·EW); SI and ASI integrate the "
+               "geometric-mean spectrum. Bracketed and uniform durations are 0 when the threshold is never reached.")
+    meta = (f"# {rg.label}; sensor records {rqg}; calibration factor {sens:g} counts per unit; {band_g}; baseline high-pass "
+            f"{f_hpg:g} Hz; damping {damp * 100:g} %; bracketed threshold {thr_g:g} g; CAV5 threshold {cav_thr:g} cm/s2"
+            + (f"; GMRotI50 angle (spectra) {hs['_angle_deg']:g} deg" if do_rot else "") + "\n")
+    sp_df = pd.DataFrame({"period_s": periods})
+    for name, s_ in spec.items():
+        for q, v in s_.items():
+            sp_df[f"{name}_{q}"] = v
+    c1, c2 = st.columns(2)
+    stem = f"{rg.station}_{rg.prefix}_{str(rg.starttime).replace(':', '')}"
+    c1.download_button("Download intensity measures (CSV)", meta + tab_df.to_csv(index=False),
+                       file_name=f"IMs_{stem}.csv")
+    c2.download_button("Download response spectra (CSV)", meta + sp_df.to_csv(index=False),
+                       file_name=f"spectra_{stem}.csv")
+
+# ------------------------------------------------------------------ 2. spectra
+with tab_spec:
+    k2 = st.selectbox("Record", range(len(records)), format_func=lambda i: labels[i], key="sp")
+    r = records[k2]
+    c1, c2 = st.columns([3, 1])
+    t0, t1 = c1.slider("Time window (s)", 0.0, float(r.duration), (0.0, float(r.duration)))
+    b = c2.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0)
+    c1, c2, c3 = st.columns([2, 1, 1])
+    tap_kind = c1.selectbox("Taper", TAPERS, key="fs_taper",
+                            help="Cosine (Tukey): flat middle, tapered ends. Hann, Hamming and Linear (Bartlett) taper "
+                                 "the whole window. None = boxcar (no taper).")
+    tap_frac = c2.number_input("Tapered fraction (%)", 0.0, 100.0, 5.0, step=1.0, key="fs_tapfrac",
+                               disabled=not tap_kind.startswith("Cosine"),
+                               help="Cosine taper only: share of the window tapered in total, half at each end. "
+                                    "100 % = Hann.") / 100.0
+    e_corr = c3.checkbox("Correct for window energy", True, key="fs_ecorr",
+                         help="Divide by the RMS of the taper so that different tapers give comparable amplitudes.")
+    i0, i1 = int(t0 * r.fs), int(t1 * r.fs)
+    if i1 - i0 < 10 * r.fs:
+        st.warning("Choose a window of at least 10 s.")
+    else:
+        grid = log_grid(max(0.02, 3 / (t1 - t0)), 0.45 * r.fs, 300)
+        spec = smoothed_spectra({c: proc[k2][c][i0:i1] for c in "ENZ"}, 1 / r.fs, grid, b, tap_frac, tap_kind, e_corr)
+        fig = go.Figure([go.Scatter(x=grid, y=spec[c], name=COMP_NAMES[c], line=dict(color=COLORS[c])) for c in "NEZ"])
+        fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"), yaxis=dict(type="log", title="Amplitude"),
+                          height=480, margin=dict(l=40, r=10, t=10, b=40))
+        st.plotly_chart(fig, width="stretch")
+        tdesc = f"cosine (Tukey) taper, {tap_frac * 100:g} % of the window" if tap_kind.startswith("Cosine") else \
+            ("no taper" if tap_kind.startswith("None") else f"{tap_kind} window")
+        st.caption(f"Smoothed Fourier amplitude (Konno–Ohmachi b = {b:g}), normalised by √(window length); {tdesc}"
+                   + ("; divided by the taper RMS." if e_corr else "."))
+        with st.expander("Show the taper"):
+            nn = i1 - i0
+            tt = np.arange(nn) / r.fs + t0
+            step_ = max(1, nn // 2000)
+            ftap = go.Figure(go.Scatter(x=tt[::step_], y=taper_window(nn, tap_kind, tap_frac)[::step_],
+                                        line=dict(color="#444", width=2)))
+            ftap.update_layout(height=220, margin=dict(l=40, r=10, t=10, b=40), xaxis_title="Time (s)",
+                               yaxis=dict(title="Weight", range=[0, 1.05]))
+            st.plotly_chart(ftap, width="stretch")
+
+# ------------------------------------------------------------------ 3. HVSR
+with tab_hv:
+    mode = st.radio("Method", ["Ambient noise (MHVSR)", "Earthquake (EHVSR)"], horizontal=True, key="mode")
+    with st.expander("Settings", expanded=False):
+        c1, c2, c3, c4 = st.columns(4)
+        hcomb = c1.selectbox("Horizontal combination", ["geometric", "quadratic", "total"])
+        ko_b = c2.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0, key="hb")
+        fmin = c3.number_input("f min (Hz)", 0.01, 5.0, 0.05)
+        fmax = c4.number_input("f max (Hz)", 1.0, 100.0, 25.0)
+        c1, c2, c3, c4 = st.columns(4)
+        pfmin = c1.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1)
+        pfmax = c2.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0)
+        amin = c3.number_input("Clear-peak min H/V", 1.0, 10.0, 2.0)
+        mincur = c4.number_input("Min curves per frequency", 1, 20, 3)
+        if mode.startswith("Ambient"):
+            c1, c2, c3 = st.columns(3)
+            win = c1.number_input("Window length (s)", 10.0, 600.0, 100.0)
+            ovl = c2.slider("Overlap", 0.0, 0.9, 0.5)
+            trans = c3.number_input("Anti-trigger: reject if 1-s RMS > × median", 1.5, 20.0, 3.0)
+        else:
+            c1, c2, c3 = st.columns(3)
+            s_len = c1.number_input("S window length (s)", 10.0, 300.0, 60.0)
+            snr = c2.number_input("Min spectral SNR", 1.0, 20.0, 5.0)
+            p_pad = c3.number_input("Pre-P noise ends before P (s)", 0.0, 30.0, 5.0)
+    cfg = HVSRConfig(h_combine=hcomb, ko_b=ko_b, f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
+                     peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur))
+    if mode.startswith("Ambient"):
+        cfg.noise_win_s, cfg.noise_overlap, cfg.transient_max = win, ovl, trans
+    else:
+        cfg.eq_windows, cfg.snr_min, cfg.p_pad_s = {"S": s_len, "S_coda": None}, snr, p_pad
+
+    use = st.multiselect("Records to use", range(len(records)), default=list(range(len(records))),
+                         format_func=lambda i: labels[i])
+    results = {}
+    summary_rows = st.session_state.setdefault("summary_rows", {})
+    if mode.startswith("Ambient"):
+        curves, n_rej = [], 0
+        for i in use:
+            c, nr = mhvsr_curves(proc[i], records[i].fs, cfg)
+            curves += c
+            n_rej += nr
+        st.caption(f"{len(curves)} windows of {cfg.noise_win_s:g} s; {n_rej} rejected by the anti-trigger.")
+        if curves:
+            results["MHVSR"] = (site_stats(curves, cfg.noise_win_s, cfg), cfg.noise_win_s)
+    else:
+        st.markdown("**Arrival times** in seconds from the start of each record. Check them on the plot below "
+                    "and type over any value to correct it.")
+        src = st.radio("P and S from", ["Automatic (from the waveform)", "Theoretical (catalogue event + iasp91)"],
+                       horizontal=True, key="pick_src")
+        rows = []
+        if src.startswith("Automatic"):
+            for i in use:
+                pk = auto_picks(proc[i], records[i].fs, (labels[i], records[i].n, calib, do_detrend, band, despike))
+                rows.append({"record": labels[i], "P (s)": pk["P"], "S (s)": pk["S"], "quality": pk["quality"],
+                             "S−P distance ≈ km": pk["dist"], "note": pk["note"]})
+        else:
+            st.caption("Finds catalogue events (USGS) whose P falls inside each record and computes the first P and "
+                       "first S with the iasp91 model. Needs internet and the station coordinates.")
+            stations = sorted({records[i].station for i in use})
+            coord_file = st.file_uploader("Optional: station coordinates CSV (columns station, lat, lon)", type=["csv"],
+                                          key="coords")
+            known = {}
+            if coord_file is not None:
+                cdf = pd.read_csv(coord_file)
+                cdf.columns = [c.lower().strip() for c in cdf.columns]
+                known = {str(r.station): (float(r.lat), float(r.lon)) for r in cdf.itertuples()}
+            coords = {}
+            for sta in stations:
+                c1, c2 = st.columns(2)
+                la, lo = known.get(sta, (np.nan, np.nan))
+                coords[sta] = (c1.number_input(f"{sta or 'station'} latitude", -90.0, 90.0,
+                                               float(la) if np.isfinite(la) else 0.0, format="%.4f", key=f"lat{sta}"),
+                               c2.number_input(f"{sta or 'station'} longitude", -180.0, 180.0,
+                                               float(lo) if np.isfinite(lo) else 0.0, format="%.4f", key=f"lon{sta}"))
+            c1, c2, c3 = st.columns(3)
+            min_mag = c1.number_input("Min magnitude", 0.0, 9.0, 3.5)
+            radius = c2.number_input("Max distance (degrees)", 0.5, 180.0, 20.0)
+            theo = st.session_state.setdefault("theo", {})
+            if c3.button("Find events", type="primary"):
+                for i in use:
+                    r_ = records[i]
+                    if not r_.t0:
+                        theo[labels[i]] = "no start time in this file"
+                        continue
+                    try:
+                        evs = find_events(r_.t0, r_.duration, *coords[r_.station], min_mag, radius)
+                        theo[labels[i]] = evs[0] if evs else "no catalogue event with P inside this record"
+                    except Exception as e:  # noqa: BLE001
+                        theo[labels[i]] = f"catalogue search failed: {type(e).__name__}"
+            for i in use:
+                ev = theo.get(labels[i])
+                if isinstance(ev, dict):
+                    rows.append({"record": labels[i], "P (s)": round(ev["P"], 2), "S (s)": round(ev["S"], 2),
+                                 "event": f"M{ev['mag']:.1f} {ev['origin']} {ev['region']}",
+                                 "distance km": round(ev["dist_km"], 1), "note": ""})
+                else:
+                    rows.append({"record": labels[i], "P (s)": np.nan, "S (s)": np.nan, "event": "",
+                                 "distance km": np.nan, "note": ev or "press Find events"})
+        tbl = pd.DataFrame(rows)
+        tbl = st.data_editor(tbl, disabled=[c for c in tbl.columns if c not in ("P (s)", "S (s)")], hide_index=True,
+                             width="stretch", key=f"picks_{src[:4]}")
+        for col in ("P (s)", "S (s)"):
+            tbl[col] = pd.to_numeric(tbl[col], errors="coerce")
+
+        # ---- visual check of the picks and the windows they define
+        if not use:
+            st.info("Select at least one record above.")
+            st.stop()
+        kc = st.selectbox("Check picks on record", range(len(use)), format_func=lambda j: labels[use[j]], key="pkchk")
+        i = use[kc]
+        tp_, ts_ = tbl.iloc[kc]["P (s)"], tbl.iloc[kc]["S (s)"]
+        fsr = records[i].fs
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04)
+        for j, (c, lab) in enumerate((("Z", "Z (Vertical) 1–10 Hz"), ("E", "East-West 1–10 Hz"))):
+            y = pick_band(proc[i][c], fsr)
+            t, y = decimate_for_plot(y, fsr, 6000)
+            fig.add_trace(go.Scattergl(x=t, y=y, line=dict(width=0.7, color=COLORS[c]), name=lab), row=j + 1, col=1)
+            fig.update_yaxes(title_text=lab, row=j + 1, col=1)
+        if np.isfinite(tp_):
+            fig.add_vrect(x0=cfg.edge_s, x1=tp_ - cfg.p_pad_s, fillcolor="gray", opacity=0.12, line_width=0,
+                          annotation_text="noise", annotation_position="top left")
+            fig.add_vline(x=tp_, line=dict(color="black", width=2), annotation_text="P", annotation_position="bottom right")
+        if np.isfinite(ts_):
+            s_end = ts_ - cfg.s_pre_s + (cfg.eq_windows["S"] or 60.0)
+            fig.add_vrect(x0=ts_ - cfg.s_pre_s, x1=s_end, fillcolor="orange", opacity=0.15, line_width=0,
+                          annotation_text="S window", annotation_position="top left")
+            fig.add_vline(x=ts_, line=dict(color="crimson", width=2), annotation_text="S", annotation_position="bottom right")
+        fig.update_xaxes(title_text="Time (s)", row=2, col=1)
+        fig.update_layout(height=380, showlegend=False, margin=dict(l=40, r=10, t=10, b=40))
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Grey = pre-P noise used for the SNR test; orange = S window; S + coda runs from S to the end.")
+        by_win, win_len, notes = {}, {}, []
+        for i, row in zip(use, tbl.itertuples(index=False)):
+            tp, ts = row[1], row[2]
+            if not (np.isfinite(tp) and np.isfinite(ts)) or ts <= tp:
+                continue
+            c, info = ehvsr_curves(proc[i], records[i].fs, tp, ts, cfg)
+            for w, cv in c.items():
+                by_win.setdefault(w, []).append(cv)
+                win_len.setdefault(w, []).append(info.get(f"{w}_win_s", np.nan))
+            if "note" in info:
+                notes.append(f"{labels[i]}: {info['note']}")
+        for n_ in notes:
+            st.warning(n_)
+        for w, cvs in by_win.items():
+            cfg_w = replace(cfg, min_curves=min(cfg.min_curves, len(cvs)))
+            if len(cvs) < cfg.min_curves:
+                st.info(f"EHVSR {w}: {len(cvs)} record(s). The curve is shown, but the statistics and SESAME checks "
+                        f"need several earthquakes (at least {cfg.min_curves}); upload more records of this station.")
+            lw_w = float(np.nanmean(win_len[w]))            # actual window length (S + coda runs to the record end)
+            results[f"EHVSR {w}"] = (site_stats(cvs, lw_w, cfg_w), lw_w)
+        if not by_win:
+            st.info("No usable record yet: fill in P and S for at least one record.")
+
+    for name, (res, lw) in results.items():
+        st.divider()
+        st.subheader(name)
+        if res is None:
+            st.warning("No frequency has enough valid curves. Lower 'Min curves per frequency' or add records.")
+            continue
+        s, d = res
+        f = d["freqs"]
+        fig = go.Figure()
+        step = max(1, len(d["curves"]) // 200)
+        for j, cv in enumerate(d["curves"][::step]):
+            kept = d["keep"][j * step]
+            fig.add_trace(go.Scattergl(x=f, y=cv, mode="lines", hoverinfo="skip", showlegend=False,
+                                       line=dict(width=0.6, color="rgba(150,150,150,0.35)" if kept else "rgba(220,50,50,0.35)")))
+        fig.add_trace(go.Scatter(x=f, y=d["hi"], line=dict(width=0), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=f, y=d["lo"], fill="tonexty", fillcolor="rgba(31,119,180,0.25)", line=dict(width=0),
+                                 name="mean ×/÷ e^σ"))
+        fig.add_trace(go.Scatter(x=f, y=d["hv"], line=dict(color="black", width=2.5), name="lognormal mean"))
+        if np.isfinite(s["f0_Hz"]):
+            fig.add_vline(x=s["f0_Hz"], line=dict(color="red", dash="dash"), annotation_text=f"f0 {s['f0_Hz']:.3f} Hz")
+        if np.isfinite(s["f_sec_Hz"]):
+            fig.add_vline(x=s["f_sec_Hz"], line=dict(color="purple", dash="dot"), annotation_text="secondary")
+        fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)", range=[np.log10(cfg.f_min), np.log10(cfg.f_max)]),
+                          yaxis=dict(title="H/V", rangemode="tozero"),
+                          height=480, margin=dict(l=40, r=10, t=10, b=40), legend=dict(x=0.01, y=0.99))
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Grey = curves kept, red = rejected (Cox et al. 2020), black = lognormal mean, band = ±1σ.")
+
+        m = st.columns(5)
+        m[0].metric("f0 (Hz)", f"{s['f0_Hz']:.3f}" if np.isfinite(s["f0_Hz"]) else "no clear peak")
+        m[1].metric("T0 (s)", f"{s['T0_s']:.2f}" if np.isfinite(s["T0_s"]) else "–")
+        m[2].metric("A0", f"{s['A0']:.2f}" if np.isfinite(s["A0"]) else f"max {s['A_max']:.2f}")
+        single = s["n_kept"] < 2
+        m[3].metric("SESAME reliable", "n/a" if single else s["sesame_reliable"])
+        m[4].metric("SESAME clear peak", "n/a" if single else s["sesame_clear"])
+        st.caption(f"Curves: {s['n_kept']} kept of {s['n_curves']}. "
+                   + (f"Secondary peak {s['f_sec_Hz']:.3f} Hz. " if np.isfinite(s["f_sec_Hz"]) else "")
+                   + (f"Lowest clear peak {s['f_low_Hz']:.3f} Hz." if np.isfinite(s["f_low_Hz"]) else ""))
+
+        c1, c2 = st.columns(2)
+        c1.markdown("**Reliability (3 of 3 required)**")
+        verdict = lambda t, p: "n/a (needs ≥ 2 curves)" if single and "σ" in t else ("PASS" if p else "FAIL")  # noqa: E731
+        c1.dataframe(pd.DataFrame([dict(criterion=t, result=verdict(t, p)) for t, p in d["reliability"]]),
+                     hide_index=True, width="stretch")
+        c2.markdown("**Clear peak (5 of 6 required)**")
+        c2.dataframe(pd.DataFrame([dict(criterion=t, result=verdict(t, p)) for t, p in d["clear"]]),
+                     hide_index=True, width="stretch")
+
+        if np.isfinite(s["f0_Hz"]):
+            vs = st.number_input("Average Vs above the impedance contrast (m/s)", 50.0, 3000.0, 200.0, key=f"vs{name}")
+            st.markdown(f"Single layer over half-space: depth ≈ **{depth_from_f0(s['f0_Hz'], vs):.0f} m** "
+                        "(H = Vs / 4f0). Velocity and thickness trade off: this is not a unique answer.")
+
+        out = pd.DataFrame(dict(freq_Hz=f, hv_mean=d["hv"], hv_minus_1sd=d["lo"], hv_plus_1sd=d["hi"],
+                                sigma_ln=d["sigma_ln"], n_curves=d["n"]))
+        meta = dict(method=name, software=f"seismoanalytic {__version__}", summary=s,
+                    settings={k_: v for k_, v in cfg.__dict__.items()},
+                    records=[labels[i] for i in use])
+        buf = io.StringIO()
+        buf.write("# " + json.dumps(meta, default=lambda o: None if isinstance(o, float) and not np.isfinite(o) else str(o)) + "\n")
+        out.to_csv(buf, index=False)
+        st.download_button(f"Download {name} curve (CSV)", buf.getvalue(), file_name=f"{name.replace(' ', '_')}_curve.csv")
+
+        nf = lambda v, k=3: round(float(v), k) if v is not None and np.isfinite(v) else None  # noqa: E731
+        stations = sorted({f"{records[i].station} {records[i].prefix}".strip() for i in use})
+        summary_rows[f"{name} | {', '.join(stations)} | {len(use)} rec | {cfg.h_combine}, b={cfg.ko_b:g}"] = {
+            "method": name, "station": ", ".join(stations), "records": len(use),
+            "curves kept / total": f"{s['n_kept']} / {s['n_curves']}", "window (s)": nf(lw, 1),
+            "f0 (Hz)": nf(s["f0_Hz"]), "T0 (s)": nf(s["T0_s"], 2), "A0": nf(s["A0"], 2),
+            "f0 per curve, lognormal mean (Hz)": nf(s["f0_curves_lnmean_Hz"]),
+            "σ_ln f0": nf(s["f0_curves_sigma_ln"]), "secondary peak (Hz)": nf(s["f_sec_Hz"]),
+            "lowest clear peak (Hz)": nf(s["f_low_Hz"]),
+            "SESAME reliable": "n/a" if single else s["sesame_reliable"],
+            "SESAME clear peak": "n/a" if single else s["sesame_clear"],
+            "settings": f"H {cfg.h_combine}, KO b {cfg.ko_b:g}, {cfg.f_min:g}-{cfg.f_max:g} Hz",
+        }
+
+    # ---- one table with every result computed in this session, to compare methods and settings
+    if summary_rows:
+        st.divider()
+        st.subheader("All results")
+        st.caption("Every method you run is added here, so switching between ambient noise and earthquake, or "
+                   "changing settings, builds a comparison. Rows are replaced when the same method, station, "
+                   "number of records and settings are run again.")
+        tab = pd.DataFrame(list(summary_rows.values()))
+        st.dataframe(tab, hide_index=True, width="stretch")
+        c1, c2 = st.columns([1, 5])
+        c1.download_button("Download table (CSV)", tab.to_csv(index=False), file_name="hvsr_results.csv")
+        if c2.button("Clear table"):
+            summary_rows.clear()
+            st.rerun()
+
+# ------------------------------------------------------------------ about
+with tab_about:
+    st.markdown(f"""
+**Seismo Analytic {__version__}** computes horizontal-to-vertical spectral ratios from 3-component records.
+
+**Method (default settings)**
+- Spectra: 5 % Tukey taper, FFT, Konno & Ohmachi (1998) smoothing with b = 20, applied from the FFT bins
+  to a log-spaced grid of 250 frequencies (0.05–25 Hz).
+- Horizontal component: geometric mean √(E·N) (quadratic mean and total vector are options).
+- Ambient noise (MHVSR): 100-s windows, 50 % overlap; a window is rejected when its loudest 1-s RMS exceeds
+  3 × its median 1-s RMS on any component. Frequencies below 10 cycles per window are masked.
+- Earthquakes (EHVSR): S window (60 s) and S + coda window, each masked where the spectral SNR against the
+  pre-P noise is below 5 on any component.
+- P and S times: automatic picks on the 1–10 Hz band (P: onset of the continuous signal before the strongest
+  STA/LTA trigger on Z, refined with the Maeda (1985) AIC; S: AIC on E and N between P and the largest horizontal
+  amplitude), or theoretical first P and S for a USGS catalogue event with the iasp91 model (ObsPy TauP).
+  The automatic S is the clearest shear onset, usually Sg at regional distances; the theoretical S is the first
+  (often weak) Sn. All picks can be edited.
+- Statistics: lognormal mean and σ_ln across curves; frequency-domain window rejection after Cox et al. (2020).
+- Peaks: clear peaks need H/V ≥ 2 and prominence ≥ 1.25; f0 is the highest clear peak; SESAME (2004) reliability
+  and clear-peak criteria are evaluated at f0.
+
+**Ground motion (tab 2)**
+- Acceleration from the recorded quantity (derivative of velocity, or the record itself for accelerometers).
+- Response spectra: Nigam & Jennings (1969) exact recurrence for piecewise-linear input, 5 % damping,
+  100 log-spaced periods 0.01–10 s; PSA = ω²·SD, PSV = ω·SD, plus true SA and SV.
+- Horizontal spectra: geometric mean √(NS·EW), envelope max(NS, EW), GMRotD50 and GMRotI50
+  (Boore et al. 2006; 0–179° in 1° steps).
+- Durations: bracketed (Bolt 1973, 0.05 g), uniform, significant D5–95 and D5–75 (Trifunac & Brady 1975).
+- Energy: Arias (1970) intensity, CAV (EPRI 1988), CAV5 (threshold 5 cm/s², Kramer & Mitchell 2006), RMS acceleration.
+- Spectrum intensities: Housner (1952) SI = ∫PSV dT over 0.1–2.5 s; ASI = ∫PSA dT over 0.1–0.5 s (Von Thun et al. 1988).
+
+**References**
+- Konno, K. & Ohmachi, T. (1998). BSSA 88(1), 228–241.
+- SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
+- Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). GJI 221(3), 2170–2183.
+- Nigam, N. C. & Jennings, P. C. (1969). BSSA 59(2), 909–922.
+- Boore, D. M., Watson-Lamprey, J. & Abrahamson, N. A. (2006). BSSA 96(4A), 1502–1511.
+- Arias, A. (1970). In Seismic Design for Nuclear Power Plants, MIT Press, 438–483.
+- Trifunac, M. D. & Brady, A. G. (1975). BSSA 65(3), 581–626.
+- Bolt, B. A. (1973). Proc. 5th WCEE, Rome, 884–893.
+- EPRI (1988). A criterion for determining exceedance of the operating basis earthquake. NP-5930.
+- Kramer, S. L. & Mitchell, R. A. (2006). Earthquake Spectra 22(2), 413–438.
+- Housner, G. W. (1952). Spectrum intensities of strong-motion earthquakes. Proc. Symp. Earthquake and Blast Effects.
+- Von Thun, J. L. et al. (1988). Earthquake ground motions for design and analysis of dams. ASCE GSP 20, 463–481.
+
+Synthetic demo data are generated, not recorded. Results depend on settings; report them with the CSV header.
+
+**How to cite:** Asadinia, P. (2026). Seismo Analytic (version {__version__}) [software]. MIT licence.
+""")
