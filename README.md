@@ -9,10 +9,28 @@ velocity / displacement with PGA, PGV, PGD and GMRotD50/I50), Ground motion (res
 spectra, Arias / Husid plot, durations, CAV, spectrum intensities), Fourier spectra, HVSR (MHVSR and EHVSR,
 SESAME, Cox et al. 2020 rejection) and About and methods. Inversion and Vs30 are planned.
 
-## Run it on your Mac
+## Install and run
+
+The app is plain Python (3.10 or newer), and all its packages (NumPy, SciPy, pandas, ObsPy, Streamlit, Plotly)
+work on Windows, macOS and Linux.
+
+### Windows (Command Prompt or PowerShell)
+
+```bat
+git clone https://github.com/payam-asa/seismo-analytic.git
+cd seismo-analytic
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt pytest
+python -m pytest -q
+streamlit run app.py
+```
+
+### macOS and Linux (Terminal)
 
 ```bash
-cd ~/Desktop/Code-Growth/seismo-analytic
+git clone https://github.com/payam-asa/seismo-analytic.git
+cd seismo-analytic
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt pytest
