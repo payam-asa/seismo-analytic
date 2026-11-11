@@ -12,7 +12,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from seismoanalytic import __version__
-from seismoanalytic.hvsr import (H_COMBINE, HVSRConfig, azimuthal_stats, depth_from_f0, ehvsr_curves,
+from seismoanalytic.hvsr import (H_COMBINE, HVSRConfig, azimuthal_stats, depth_from_f0, diffuse_field_hv, ehvsr_curves,
                                  geopsy_hv_text, mhvsr_azimuthal, mhvsr_curves, power_ratio_hv,
                                  site_stats)
 from seismoanalytic.intensity import (G as G_ACC, arias_buildup, asi, default_periods, horizontal_spectra,
@@ -21,6 +21,7 @@ from seismoanalytic.io import read_any
 from seismoanalytic.motion import QUANTITIES, horizontal_measures, motion, recorded_quantity, units
 from seismoanalytic.picking import _band, find_events, pick_ps
 from seismoanalytic.processing import default_band, process
+from seismoanalytic.spatial import local_xy_km, spatial_f0, voronoi_raster, voronoi_weights
 from seismoanalytic.spectra import (SMOOTHERS, TAPERS, fourier, log_grid, smooth_spectrum, smoothed_spectra,
                                     taper_window, thin_loglog)
 from seismoanalytic.synthetic import noise_with_resonance
@@ -57,6 +58,11 @@ def azimuthal_cached(_datas, fss, _cfg, step, key):
             curves.append(c)
     allc = np.concatenate(curves) if curves else np.empty((0, len(az), len(_cfg.grid)))
     return az, azimuthal_stats(az, allc, _cfg)
+
+
+@st.cache_data(show_spinner="Diffuse-field H/V: averaging the power spectra of all windows…")
+def diffuse_cached(_datas, fss, _cfg, key):
+    return diffuse_field_hv(list(zip(_datas, fss)), _cfg)
 
 
 @st.cache_data(show_spinner="Picking P and S…")
@@ -201,6 +207,13 @@ def calib_of(r):
     return 1.0 if r.units else calib
 
 
+def coord_input(col, label, lo, hi, value, fmt, key):
+    """Number input for a coordinate. A value pushed into session_state (from an uploaded CSV) wins; the default
+    is only passed on first creation, which avoids Streamlit's 'default value and Session State' warning."""
+    kw = {} if key in st.session_state else {"value": float(value) if np.isfinite(value) else 0.0}
+    return col.number_input(label, min_value=lo, max_value=hi, format=fmt, key=key, **kw)
+
+
 def is_cal(r) -> bool:
     return bool(r.units) or calib != 1.0
 
@@ -209,8 +222,9 @@ proc = [processed(r, (r.label, r.n, r.fs, tuple(r.source)), calib_of(r), do_detr
         for r in records]
 labels = [f"{i + 1}. {r.label or 'record'} ({r.duration / 60:.1f} min, {r.fs:g} Hz)" for i, r in enumerate(records)]
 
-tab_data, tab_gm, tab_spec, tab_hv, tab_about = st.tabs(["1 · Data", "2 · Ground motion", "3 · Fourier spectra",
-                                                         "4 · HVSR", "About and methods"])
+tab_data, tab_gm, tab_spec, tab_hv, tab_diff, tab_about = st.tabs(
+    ["1 · Data", "2 · Ground motion", "3 · Fourier spectra", "4 · HVSR", "5 · Diffuse field & inversion",
+     "About and methods"])
 
 # ------------------------------------------------------------------ 1. data
 with tab_data:
@@ -674,10 +688,11 @@ with tab_hv:
     results = {}
     summary_rows = st.session_state.setdefault("summary_rows", {})
     if mode.startswith("Ambient"):
-        curves, n_rej, power = [], 0, {}
+        curves, n_rej, power, per_sta = [], 0, {}, {}
         for i in use:
             c, nr = mhvsr_curves(proc[i], records[i].fs, cfg, power=power)
             curves += c
+            per_sta.setdefault(records[i].station or "station", []).extend(c)
             n_rej += nr
         st.caption(f"{len(curves)} windows of {cfg.noise_win_s:g} s; {n_rej} rejected by the anti-trigger.")
         if curves:
@@ -704,14 +719,17 @@ with tab_hv:
                 cdf = pd.read_csv(coord_file)
                 cdf.columns = [c.lower().strip() for c in cdf.columns]
                 known = {str(r.station): (float(r.lat), float(r.lon)) for r in cdf.itertuples()}
+                if st.session_state.get("coords_sig") != (coord_file.name, coord_file.size):
+                    st.session_state["coords_sig"] = (coord_file.name, coord_file.size)
+                    for sta, (la, lo) in known.items():
+                        st.session_state[f"lat{sta}"], st.session_state[f"lon{sta}"] = la, lo
             coords = {}
             for sta in stations:
                 c1, c2 = st.columns(2)
                 la, lo = known.get(sta, (np.nan, np.nan))
-                coords[sta] = (c1.number_input(f"{sta or 'station'} latitude", -90.0, 90.0,
-                                               float(la) if np.isfinite(la) else 0.0, format="%.4f", key=f"lat{sta}"),
-                               c2.number_input(f"{sta or 'station'} longitude", -180.0, 180.0,
-                                               float(lo) if np.isfinite(lo) else 0.0, format="%.4f", key=f"lon{sta}"))
+                coords[sta] = (coord_input(c1, f"{sta or 'station'} latitude", -90.0, 90.0, la, "%.4f", f"lat{sta}"),
+                               coord_input(c2, f"{sta or 'station'} longitude", -180.0, 180.0, lo, "%.4f",
+                                           f"lon{sta}"))
             c1, c2, c3 = st.columns(3)
             min_mag = c1.number_input("Min magnitude", 0.0, 9.0, 3.5)
             radius = c2.number_input("Max distance (degrees)", 0.5, 180.0, 20.0)
@@ -944,26 +962,47 @@ with tab_hv:
     if mode.startswith("Ambient") and results.get("MHVSR", (None,))[0] is not None:
         st.divider()
         st.subheader("Azimuthal variability (MHVSR)")
-        c1, c2 = st.columns([1, 3])
+        c1, c2, c3 = st.columns([1, 1, 2])
         az_step = c1.selectbox("Azimuth step (°)", [5, 10, 15, 30], index=1, key="az_step")
-        run_az = c2.checkbox("Compute H/V for every direction 0–180° (takes a few seconds per record)", False,
+        az_view = c2.radio("View", ["Heat map", "3D surface"], horizontal=True, key="az_view")
+        run_az = c3.checkbox("Compute H/V for every direction 0–180° (takes a few seconds per record)", False,
                              key="az_run")
         if run_az:
             az_key = (tuple(labels[i] for i in use), repr(cfg), calib, do_detrend, band, despike, az_step)
             az, az_st = azimuthal_cached(tuple(proc[i] for i in use), tuple(records[i].fs for i in use), cfg,
                                          float(az_step), az_key)
-            fig = go.Figure(go.Heatmap(x=az_st["freqs"], y=az, z=az_st["hv"], colorscale="Viridis",
-                                       colorbar=dict(title="H/V"), zsmooth="best",
-                                       hovertemplate="f %{x:.3f} Hz<br>azimuth %{y}°<br>H/V %{z:.2f}<extra></extra>"))
             tb = pd.DataFrame(az_st["table"])
             ok = tb["f0_Hz"].notna()
-            fig.add_trace(go.Scatter(x=tb.loc[ok, "f0_Hz"], y=tb.loc[ok, "azimuth_deg"], mode="markers",
-                                     marker=dict(color="white", size=7, line=dict(color="black", width=1)),
-                                     name="f0 of the mean curve"))
-            fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"),
-                              yaxis=dict(title="Azimuth (° clockwise from N)", dtick=30),
-                              height=430, margin=dict(l=50, r=10, t=10, b=40), legend=dict(x=0.01, y=1.08,
-                                                                                       orientation="h"))
+            if az_view == "3D surface":
+                # 3D axes have no reliable log type, so the frequency axis is log10(f) with Hz tick labels
+                fok = np.isfinite(az_st["hv"]).any(axis=0)
+                lf = np.log10(az_st["freqs"][fok])
+                ticks = [v for v in (0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50) if lf[0] <= np.log10(v) <= lf[-1]]
+                fig = go.Figure(go.Surface(
+                    x=lf, y=az, z=az_st["hv"][:, fok], colorscale="Viridis", colorbar=dict(title="H/V"),
+                    customdata=np.broadcast_to(az_st["freqs"][fok], az_st["hv"][:, fok].shape),
+                    hovertemplate="f %{customdata:.3f} Hz<br>azimuth %{y}°<br>H/V %{z:.2f}<extra></extra>"))
+                fig.add_trace(go.Scatter3d(x=np.log10(tb.loc[ok, "f0_Hz"]), y=tb.loc[ok, "azimuth_deg"],
+                                           z=tb.loc[ok, "A0"] * 1.02, mode="markers", name="f0 of the mean curve",
+                                           marker=dict(color="white", size=4, line=dict(color="black", width=1))))
+                fig.update_layout(scene=dict(
+                    xaxis=dict(title="Frequency (Hz)", tickvals=np.log10(ticks), ticktext=[f"{v:g}" for v in ticks]),
+                    yaxis=dict(title="Azimuth (°)", dtick=30), zaxis=dict(title="H/V"),
+                    aspectmode="manual", aspectratio=dict(x=1.7, y=1.1, z=0.75),
+                    camera=dict(eye=dict(x=1.05, y=-1.45, z=0.75))),
+                    height=620, margin=dict(l=0, r=0, t=0, b=0), showlegend=False)
+            else:
+                fig = go.Figure(go.Heatmap(x=az_st["freqs"], y=az, z=az_st["hv"], colorscale="Viridis",
+                                           colorbar=dict(title="H/V"), zsmooth="best",
+                                           hovertemplate="f %{x:.3f} Hz<br>azimuth %{y}°<br>H/V %{z:.2f}"
+                                                         "<extra></extra>"))
+                fig.add_trace(go.Scatter(x=tb.loc[ok, "f0_Hz"], y=tb.loc[ok, "azimuth_deg"], mode="markers",
+                                         marker=dict(color="white", size=7, line=dict(color="black", width=1)),
+                                         name="f0 of the mean curve"))
+                fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"),
+                                  yaxis=dict(title="Azimuth (° clockwise from N)", dtick=30),
+                                  height=430, margin=dict(l=50, r=10, t=10, b=40), legend=dict(x=0.01, y=1.08,
+                                                                                           orientation="h"))
             st.plotly_chart(fig, width="stretch")
             fa = az_st["f0_all"]
             m = st.columns(4)
@@ -996,6 +1035,99 @@ with tab_hv:
             c2.download_button("Download H/V curves per azimuth (CSV)", meta_az + hv_df.to_csv(index=False),
                                file_name="azimuthal_hv_curves.csv")
 
+    # ---- spatial HVSR: f0 statistics over an area from several stations, weighted by Voronoi cell area
+    if mode.startswith("Ambient") and len(per_sta) >= 2:
+        st.divider()
+        st.subheader("Spatial HVSR (several stations over an area)")
+        st.caption("Each station is processed on its own (its selected records pooled), then the site-wide f0 is "
+                   "weighted by the area each station represents: its Voronoi cell inside the convex hull of the "
+                   "stations (after Cheng, Hallal, Vantassel & Cox 2021). Clustered stations then do not dominate. "
+                   "Meaningful for stations on one site or basin; stations tens of km apart sample different sites.")
+        sta_res = {}
+        for sta, cs in per_sta.items():
+            r_ = site_stats(cs, cfg.noise_win_s, cfg) if cs else None
+            if r_ is not None:
+                sta_res[sta] = r_[0]
+        sp_file = st.file_uploader("Station coordinates CSV (columns station, lat, lon), or type them below",
+                                   type=["csv"], key="sp_coords")
+        known = {}
+        if sp_file is not None:
+            cdf = pd.read_csv(sp_file)
+            cdf.columns = [c.lower().strip() for c in cdf.columns]
+            known = {str(r.station): (float(r.lat), float(r.lon)) for r in cdf.itertuples()}
+            # a keyed number_input keeps its old value, so push a newly uploaded file into the widget state once
+            if st.session_state.get("sp_coords_sig") != (sp_file.name, sp_file.size):
+                st.session_state["sp_coords_sig"] = (sp_file.name, sp_file.size)
+                for sta, (la, lo) in known.items():
+                    st.session_state[f"sp_lat_{sta}"], st.session_state[f"sp_lon_{sta}"] = la, lo
+        sp_coords = {}
+        for sta in sta_res:
+            c1, c2 = st.columns(2)
+            la, lo = known.get(sta, (0.0, 0.0))
+            sp_coords[sta] = (coord_input(c1, f"{sta} latitude", -90.0, 90.0, la, "%.5f", f"sp_lat_{sta}"),
+                              coord_input(c2, f"{sta} longitude", -180.0, 180.0, lo, "%.5f", f"sp_lon_{sta}"))
+        c1, c2 = st.columns(2)
+        sp_kind = c1.radio("Station f0 used", ["Statistical (lognormal mean and σ of each station's window f0)",
+                                               "Deterministic (f0 of each station's mean curve)"], key="sp_kind")
+        sp_buf = c2.slider("Boundary: convex hull enlarged by (%)", 0, 50, 10, key="sp_buf")
+        ll = np.array(list(sp_coords.values()))
+        if len(sta_res) < 2:
+            st.info("Fewer than two stations have an H/V result.")
+        elif len({tuple(v) for v in ll}) < len(ll) or np.all(ll == 0):
+            st.info("Enter a different latitude and longitude for every station to compute the spatial statistics.")
+        else:
+            stas = list(sta_res)
+            xy = local_xy_km(ll[:, 0], ll[:, 1])
+            w, pts, owner, poly = voronoi_weights(xy, sp_buf / 100.0)
+            stat = sp_kind.startswith("Statistical")
+            if stat:
+                mu = np.log([sta_res[s_]["f0_curves_lnmean_Hz"] for s_ in stas])
+                sg = np.array([sta_res[s_]["f0_curves_sigma_ln"] for s_ in stas])
+            else:
+                mu, sg = np.log([sta_res[s_]["f0_Hz"] for s_ in stas]), np.zeros(len(stas))
+            sp = spatial_f0(mu, sg, w, stat)
+            eq = spatial_f0(mu, sg, np.ones(len(stas)), stat)
+            m = st.columns(4)
+            m[0].metric("Area-weighted f0 (Hz)", f"{sp['f0_Hz']:.3f}", help="Lognormal median over the area.")
+            m[1].metric("σ_ln f0", f"{sp['sigma_ln']:.3f}")
+            m[2].metric("f0 ± 1σ (Hz)", f"{sp['f0_lo_Hz']:.2f} – {sp['f0_hi_Hz']:.2f}")
+            m[3].metric("Equal weights f0 (Hz)", f"{eq['f0_Hz']:.3f}", help="Every station counted once.")
+            f0_sta = np.exp(mu)
+            gx, gy, own = voronoi_raster(xy, poly)
+            zz = np.where(own >= 0, f0_sta[np.clip(own, 0, None)], np.nan)
+            fig = go.Figure(go.Heatmap(x=gx, y=gy, z=zz, colorscale="Viridis", colorbar=dict(title="f0 (Hz)"),
+                                       zmin=np.nanmin(f0_sta), zmax=np.nanmax(f0_sta), hoverinfo="skip"))
+            pc = np.vstack([poly, poly[:1]])
+            fig.add_trace(go.Scatter(x=pc[:, 0], y=pc[:, 1], mode="lines", line=dict(color="black", width=1),
+                                     name="boundary"))
+            fig.add_trace(go.Scatter(x=xy[:, 0], y=xy[:, 1], mode="markers+text", text=stas, textposition="top center",
+                                     textfont=dict(color="black", size=12),
+                                     marker=dict(color="red", size=9, line=dict(color="white", width=1)),
+                                     name="stations", customdata=np.column_stack([f0_sta, w]),
+                                     hovertemplate="%{text}<br>f0 %{customdata[0]:.3f} Hz<br>"
+                                                   "area weight %{customdata[1]:.3f}<extra></extra>"))
+            fig.update_layout(xaxis=dict(title="East (km)", showgrid=False),
+                              yaxis=dict(title="North (km)", scaleanchor="x", showgrid=False),
+                              plot_bgcolor="white",
+                              height=480, margin=dict(l=50, r=10, t=10, b=40),
+                              legend=dict(x=0.01, y=1.06, orientation="h"))
+            st.plotly_chart(fig, width="stretch")
+            sp_tb = pd.DataFrame({"station": stas, "lat": ll[:, 0], "lon": ll[:, 1],
+                                  "f0_mean_curve_Hz": [sta_res[s_]["f0_Hz"] for s_ in stas],
+                                  "f0_windows_lnmean_Hz": [sta_res[s_]["f0_curves_lnmean_Hz"] for s_ in stas],
+                                  "sigma_ln_f0": [sta_res[s_]["f0_curves_sigma_ln"] for s_ in stas],
+                                  "windows_kept": [sta_res[s_]["n_kept"] for s_ in stas],
+                                  "voronoi_area_weight": w})
+            st.dataframe(sp_tb.round(4), hide_index=True, width="stretch")
+            meta_sp = (f"# spatial MHVSR; seismoanalytic {__version__}; {'statistical' if stat else 'deterministic'} "
+                       f"f0; boundary hull +{sp_buf}%; area-weighted f0 {sp['f0_Hz']:.4g} Hz, sigma_ln "
+                       f"{sp['sigma_ln']:.4g}; equal-weight f0 {eq['f0_Hz']:.4g} Hz; H {h_txt}, KO b {cfg.ko_b:g}\n")
+            st.download_button("Download spatial f0 table (CSV)", meta_sp + sp_tb.to_csv(index=False),
+                               file_name="spatial_f0.csv")
+            st.caption("Area-weighted lognormal statistics of the mixture ln f0 ~ Σ wᵢ N(μᵢ, σᵢ²): mean Σ wᵢ μᵢ, "
+                       "variance Σ wᵢ (σᵢ² + (μᵢ − μ)²); σᵢ = 0 in the deterministic case. Cell areas from 40 000 "
+                       "points inside the boundary assigned to the nearest station (local flat projection).")
+
     # ---- one table with every result computed in this session, to compare methods and settings
     if summary_rows:
         st.divider()
@@ -1010,6 +1142,78 @@ with tab_hv:
         if c2.button("Clear table"):
             summary_rows.clear()
             st.rerun()
+
+# ------------------------------------------------------------------ 5. diffuse field
+with tab_diff:
+    st.subheader("Diffuse-field H/V (ambient noise)")
+    st.caption("Under the diffuse-field assumption the average energy density of each component is proportional to "
+               "the imaginary part of the Green's function at the source point, so H/V(f) = √((⟨P_E⟩ + ⟨P_N⟩) / ⟨P_Z⟩) "
+               "with ⟨P⟩ the power spectra averaged over all windows (Sánchez-Sesma et al. 2011). This is the curve a "
+               "physics-based inversion for the Vs profile fits. The horizontal is the sum of both energies, so "
+               "noise without a site effect gives √2 rather than 1.")
+    c1, c2, c3, c4 = st.columns(4)
+    df_win = c1.number_input("Window length (s)", 10.0, 600.0, 100.0, key="df_win")
+    df_ovl = c2.slider("Overlap", 0.0, 0.9, 0.5, key="df_ovl")
+    df_b = c3.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0, key="df_b")
+    df_trans = c4.number_input("Anti-trigger: reject if 1-s RMS > × median", 1.5, 20.0, 3.0, key="df_trans")
+    c1, c2, c3, c4 = st.columns(4)
+    df_fmin = c1.number_input("f min (Hz)", 0.01, 5.0, 0.1, key="df_fmin")
+    df_fmax = c2.number_input("f max (Hz)", 1.0, 100.0, 25.0, key="df_fmax")
+    df_pmin = c3.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1, key="df_pmin")
+    df_pmax = c4.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0, key="df_pmax")
+    df_use = st.multiselect("Records to use (their windows are pooled: one site)", range(len(records)),
+                            default=list(range(len(records))), format_func=lambda i: labels[i], key="df_use")
+    df_cfg = HVSRConfig(ko_b=df_b, f_min=df_fmin, f_max=min(df_fmax, 0.45 * min(r.fs for r in records)),
+                        peak_fmin=df_pmin, peak_fmax=df_pmax, noise_win_s=df_win, noise_overlap=df_ovl,
+                        transient_max=df_trans)
+    dres = diffuse_cached(tuple(proc[i] for i in df_use), tuple(records[i].fs for i in df_use), df_cfg,
+                          (tuple(labels[i] for i in df_use), repr(df_cfg), calib, do_detrend, band, despike)) \
+        if df_use else None
+    if dres is None:
+        st.info("No window long enough and free of transients in the selected records.")
+    else:
+        m = st.columns(4)
+        m[0].metric("f0 (Hz)", f"{dres['f0_Hz']:.3f}" if np.isfinite(dres["f0_Hz"]) else "no clear peak")
+        m[1].metric("T0 (s)", f"{1 / dres['f0_Hz']:.3f}" if np.isfinite(dres["f0_Hz"]) else "–")
+        m[2].metric("A0 (diffuse field)", f"{dres['A0']:.2f}" if np.isfinite(dres["A0"]) else "–")
+        m[3].metric("Windows used / rejected", f"{dres['n_windows']} / {dres['n_rejected']}")
+        fig = go.Figure()
+        cv = dres["curves"]
+        for j in np.random.default_rng(0).permutation(len(cv))[:80]:
+            fig.add_trace(go.Scatter(x=dres["freqs"], y=cv[j], mode="lines", line=dict(color="rgba(120,120,120,0.25)",
+                                     width=0.7), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=dres["freqs"], y=dres["hi"], mode="lines", line=dict(color="black", dash="dash",
+                                 width=1), name="per-window ±1σ (lognormal)"))
+        fig.add_trace(go.Scatter(x=dres["freqs"], y=dres["lo"], mode="lines", line=dict(color="black", dash="dash",
+                                 width=1), showlegend=False))
+        fig.add_trace(go.Scatter(x=dres["freqs"], y=dres["hv"], mode="lines", line=dict(color="#C0392B", width=3),
+                                 name="diffuse-field H/V √((⟨P_E⟩+⟨P_N⟩)/⟨P_Z⟩)"))
+        fig.add_hline(y=np.sqrt(2), line=dict(color="gray", dash="dot", width=1),
+                      annotation_text="√2 (no site effect)", annotation_position="bottom right")
+        if np.isfinite(dres["f0_Hz"]):
+            fig.add_trace(go.Scatter(x=[dres["f0_Hz"]], y=[dres["A0"]], mode="markers", name="f0",
+                                     marker=dict(symbol="diamond", size=11, color="#27AE60",
+                                                 line=dict(color="black", width=1))))
+        fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"), yaxis=dict(title="H/V (diffuse field)"),
+                          height=460, margin=dict(l=50, r=10, t=10, b=40), legend=dict(x=0.01, y=1.1,
+                                                                                    orientation="h"))
+        st.plotly_chart(fig, width="stretch")
+        df_out = pd.DataFrame({"freq_Hz": dres["freqs"], "hv_diffuse_field": dres["hv"],
+                               "per_window_lo": dres["lo"], "per_window_hi": dres["hi"],
+                               "per_window_sigma_ln": dres["sigma_ln"]})
+        meta_df = (f"# diffuse-field H/V (Sanchez-Sesma et al. 2011); seismoanalytic {__version__}; records: "
+                   f"{'; '.join(labels[i] for i in df_use)}; window {df_win:g} s, overlap {df_ovl:g}; KO b {df_b:g} on "
+                   f"power spectra; windows {dres['n_windows']}; f0 {dres['f0_Hz']:.4g} Hz, A0 {dres['A0']:.4g}\n")
+        st.download_button("Download diffuse-field H/V (CSV)", meta_df + df_out.dropna().to_csv(index=False),
+                           file_name="hv_diffuse_field.csv")
+        st.divider()
+        st.subheader("Depth and Vs profile")
+        c1, c2 = st.columns([1, 3])
+        vs_l = c1.number_input("Average Vs of the soil layer (m/s)", 50.0, 3000.0, 300.0, key="df_vs")
+        if np.isfinite(dres["f0_Hz"]):
+            c2.metric("Depth to the impedance contrast H = Vs / (4 f0)", f"{depth_from_f0(dres['f0_Hz'], vs_l):.1f} m")
+        st.info("Planned: inversion of this diffuse-field H/V for a layered Vs profile (with Vs30 and Vs to depth). "
+                "The curve and CSV above are already in the form the inversion will fit.")
 
 # ------------------------------------------------------------------ about
 with tab_about:
@@ -1032,7 +1236,12 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
   lognormal or normal mean ± 1σ (red band). Optional reference curve √(⟨H²⟩/⟨V²⟩) from window-averaged powers
   (Albarello & Lunedei 2013, procedure 'a').
 - Azimuthal HVSR (ambient noise): H/V of the horizontals rotated to every azimuth (clockwise from north), with
-  f0 and A0 per azimuth and f0 statistics pooled over all azimuths.
+  f0 and A0 per azimuth and f0 statistics pooled over all azimuths; heat map or 3D surface.
+- Spatial HVSR (two or more stations): each station's f0 weighted by the area of its Voronoi cell inside the
+  convex hull of the stations (after Cheng et al. 2021), deterministic (mean-curve f0) or statistical (lognormal
+  mixture of each station's window f0).
+- Diffuse-field H/V (tab 5): √((⟨P_E⟩+⟨P_N⟩)/⟨P_Z⟩) from Konno–Ohmachi smoothed power spectra averaged over all
+  windows (Sánchez-Sesma et al. 2011); equals √2 without a site effect.
 - Ambient noise (MHVSR): 100-s windows, 50 % overlap; a window is rejected when its loudest 1-s RMS exceeds
   3 × its median 1-s RMS on any component. Frequencies below 10 cycles per window are masked.
 - Earthquakes (EHVSR): S window (60 s) and S + coda window, each masked where the spectral SNR against the
@@ -1061,6 +1270,13 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
 - Konno, K. & Ohmachi, T. (1998). BSSA 88(1), 228–241.
 - Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
   estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
+- Sánchez-Sesma, F. J., Rodríguez, M., Iturrarán-Viveros, U., Luzón, F., Campillo, M., Margerin, L.,
+  García-Jerez, A., Suarez, M., Santoyo, M. A. & Rodríguez-Castellanos, A. (2011). A theory for microtremor H/V
+  spectral ratio: application for a layered medium. GJI 186(1), 221–225.
+  https://doi.org/10.1111/j.1365-246X.2011.05064.x
+- Cheng, T., Hallal, M. M., Vantassel, J. P. & Cox, B. R. (2021). Estimating unbiased statistics for fundamental
+  site frequency using spatially distributed HVSR measurements and Voronoi tessellation. J. Geotech.
+  Geoenviron. Eng. 147(8).
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
 - Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). GJI 221(3), 2170–2183.
 - Nigam, N. C. & Jennings, P. C. (1969). BSSA 59(2), 909–922.

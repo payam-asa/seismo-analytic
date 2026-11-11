@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import detrend, find_peaks
 
-from .spectra import log_grid, rotated_smoothed, smoothed_combined, smoothed_spectra
+from .spectra import log_grid, rotated_smoothed, smoothed_combined, smoothed_power, smoothed_spectra
 
 
 @dataclass
@@ -509,3 +509,42 @@ def geopsy_hv_text(summary: dict, detail: dict, title: str = "") -> str:
         if np.isfinite(a):
             lines.append(f"{f:.6g}\t{a:.6g}\t{fmt(lo)}\t{fmt(hi)}")
     return "\n".join(lines) + "\n"
+
+
+
+# ---------------------------------------------------------------- diffuse-field H/V (Sánchez-Sesma et al. 2011)
+def diffuse_field_hv(records: list, cfg: HVSRConfig) -> dict | None:
+    """Diffuse-field H/V of ambient noise: H/V(f) = sqrt((<P_E> + <P_N>) / <P_Z>), with <P> the Konno-Ohmachi
+    smoothed power spectra averaged over all transient-free windows of all records (Sánchez-Sesma et al. 2011,
+    GJI 186, 221-225: directional energy densities, proportional to the imaginary part of Green's function).
+    The horizontal is the SUM of the two energies, so random noise without a site effect gives sqrt(2), not 1.
+    records: list of (data, fs). Also returns the per-window curves sqrt((p_E + p_N) / p_Z) for their spread.
+    Returns None when no window passes."""
+    g = cfg.grid
+    low = g < cfg.noise_min_cycles / cfg.noise_win_s
+    acc = {c: 0.0 for c in "ENZ"}
+    curves, n_rej = [], 0
+    for data, fs in records:
+        a, b = _record_range(data, fs, cfg, None, None)
+        if b - a < cfg.noise_win_s * fs:
+            continue
+        starts, n_win, nr = _quiet_windows(data, fs, a, b, cfg)
+        n_rej += nr
+        for s0 in starts:
+            p = smoothed_power({c: data[c][s0:s0 + n_win] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper)
+            for c in "ENZ":
+                acc[c] = acc[c] + p[c]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                cv = np.sqrt((p["E"] + p["N"]) / p["Z"])
+            cv[low] = np.nan
+            curves.append(cv)
+    if not curves:
+        return None
+    with np.errstate(divide="ignore", invalid="ignore"):
+        hv = np.sqrt((acc["E"] + acc["N"]) / acc["Z"])
+    hv[low] = np.nan
+    curves = np.array(curves)
+    _, lo, hi, sd, n = log_stats(curves, min(cfg.min_curves, len(curves)))
+    pk = peak_summary(hv, cfg)
+    return dict(freqs=g, hv=hv, lo=lo, hi=hi, sigma_ln=sd, n=n, curves=curves, n_windows=len(curves),
+                n_rejected=n_rej, **pk)

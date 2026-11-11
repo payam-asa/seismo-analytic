@@ -7,7 +7,10 @@ criteria. A Python package (`seismoanalytic/`) holds the science; `app.py` is a 
 The web app has five tabs: Data (waveforms, Fourier spectra with five smoothing methods, acceleration /
 velocity / displacement with PGA, PGV, PGD and GMRotD50/I50), Ground motion (response spectra, GMRotD50/I50
 spectra, Arias / Husid plot, durations, CAV, spectrum intensities), Fourier spectra, HVSR (MHVSR and EHVSR,
-SESAME, Cox et al. 2020 rejection, RotD50 / single-azimuth horizontals, azimuthal HVSR) and About and methods. Inversion and Vs30 are planned.
+SESAME, Cox et al. 2020 rejection, RotD50 / single-azimuth horizontals, azimuthal HVSR as heat map or 3D surface,
+spatial HVSR over several stations with Voronoi area weights), Diffuse field (diffuse-field H/V after
+Sánchez-Sesma et al. 2011) and About and methods. Inversion for the Vs profile and Vs30 are planned in the Diffuse
+field tab.
 
 ## Install and run
 
@@ -62,7 +65,8 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
 | `io.py` | MiniSEED/SAC (ObsPy), TSPAIR, text readers; grouping into 3-component records | Combined §2 |
 | `processing.py` | Calibration, detrend, zero-phase bandpass, Hampel despike, instrument-aware band | Combined §3 |
 | `spectra.py` | Konno–Ohmachi weights from FFT bins to a log grid; smoothed spectra | z05 §1 |
-| `hvsr.py` | `HVSRConfig`; MHVSR windows with anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME; RotD50 / azimuth horizontals; azimuthal HVSR | z05 §0, §1, §3; new |
+| `hvsr.py` | `HVSRConfig`; MHVSR windows with anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME; RotD50 / azimuth horizontals; azimuthal HVSR; diffuse-field H/V | z05 §0, §1, §3; new |
+| `spatial.py` | Voronoi area weights of stations inside the (buffered) convex hull; area-weighted lognormal f0 statistics, deterministic or statistical (after Cheng et al. 2021) | new |
 | `picking.py` | Automatic P (STA/LTA + AIC on Z) and S (AIC on the horizontals) picks; theoretical first P and S from a catalogue event (USGS) with iasp91 | new |
 | `synthetic.py` | Noise with a known resonance, for tests and the demo | new |
 
@@ -72,6 +76,11 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
   and vertical components of microtremor. BSSA 88(1), 228–241.
 - Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
   estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
+- Sánchez-Sesma, F. J. et al. (2011). A theory for microtremor H/V spectral ratio: application for a layered
+  medium. GJI 186(1), 221–225. https://doi.org/10.1111/j.1365-246X.2011.05064.x
+- Cheng, T., Hallal, M. M., Vantassel, J. P. & Cox, B. R. (2021). Estimating unbiased statistics for fundamental
+  site frequency using spatially distributed HVSR measurements and Voronoi tessellation. J. Geotech.
+  Geoenviron. Eng. 147(8).
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
 - Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). A statistical representation and frequency-domain
   window-rejection algorithm for single-station HVSR measurements. GJI 221(3), 2170–2183.

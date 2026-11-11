@@ -56,3 +56,9 @@ def test_hvsr_tab_new_options_run():
     at.checkbox(key="az_run").set_value(True)
     _run(at)
     assert any("All azimuths" in c.value for c in at.caption)
+    at.radio(key="az_view").set_value("3D surface")
+    _run(at)
+    # tab 5 (diffuse field) runs on every rerun
+    assert any(m.label == "A0 (diffuse field)" for m in at.metric)
+    at.number_input(key="df_win").set_value(60.0)
+    _run(at)

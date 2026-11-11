@@ -82,6 +82,17 @@ def rotated_smoothed(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, 
     return A @ W.T
 
 
+def smoothed_power(seg: dict, dt: float, grid: np.ndarray, b: float = 20.0, taper: float = 0.05,
+                   window: str = "Cosine (Tukey)") -> dict:
+    """Konno-Ohmachi smoothed POWER spectra |FFT|² of each component (same normalisation as smoothed_spectra(),
+    squared). Used for the diffuse-field H/V, which is built from energy densities."""
+    n = len(next(iter(seg.values())))
+    W, nb = ko_matrix(n, dt, grid, b)
+    tap, T = taper_window(n, window, taper), n * dt
+    return {c: W @ ((np.abs(np.fft.rfft(detrend(np.asarray(x, float)) * tap))[1:nb + 1] * dt / np.sqrt(T)) ** 2)
+            for c, x in seg.items()}
+
+
 def smoothed_combined(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, combine, b: float = 20.0,
                       taper: float = 0.05, window: str = "Cosine (Tukey)") -> np.ndarray:
     """Horizontal spectrum combined from the RAW amplitude spectra of E and N, then Konno-Ohmachi smoothed

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New tab "5 · Diffuse field & inversion": diffuse-field H/V √((⟨P_E⟩+⟨P_N⟩)/⟨P_Z⟩) from window-averaged
+  Konno–Ohmachi smoothed power spectra (Sánchez-Sesma et al. 2011), per-window spread, f0/A0, CSV, depth from
+  Vs / (4 f0); placeholder for the planned Vs-profile inversion.
+- HVSR: spatial HVSR for two or more stations: per-station f0, Voronoi cell area weights inside the buffered convex
+  hull, area-weighted lognormal f0 (deterministic or statistical, after Cheng et al. 2021), map and CSV.
+- HVSR: azimuthal results as heat map or 3D surface.
+- Uploaded station-coordinate CSVs now fill the latitude/longitude boxes (also for theoretical P and S).
 - Validation against hvsrpy 2.1 (scripts/validate_hvsrpy.py, validation/README.md): same processing order agrees to
   0.2–0.6 % (median) on four synthetic sites; default order is less biased away from the peak (1.00–1.02 vs 0.93–0.95).
 - HVSR option "Combine E, N before smoothing (hvsrpy order)".
