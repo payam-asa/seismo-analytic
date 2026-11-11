@@ -13,7 +13,7 @@ from plotly.subplots import make_subplots
 
 from seismoanalytic import __version__
 from seismoanalytic.hvsr import (H_COMBINE, HVSRConfig, azimuthal_stats, depth_from_f0, ehvsr_curves,
-                                 mhvsr_azimuthal, mhvsr_curves, site_stats)
+                                 mhvsr_azimuthal, mhvsr_curves, power_ratio_hv, site_stats)
 from seismoanalytic.intensity import (G as G_ACC, arias_buildup, asi, default_periods, horizontal_spectra,
                                       housner_si, response_spectra, time_domain_ims)
 from seismoanalytic.io import read_any
@@ -587,13 +587,26 @@ with tab_hv:
     with st.expander("Settings", expanded=False):
         c1, c2, c3, c4 = st.columns(4)
         hcomb = c1.selectbox("Horizontal combination", list(H_COMBINE), format_func=H_COMBINE.get, key="hcomb",
-                             help="RotD50 and single azimuth rotate the two horizontal time series before the FFT. "
-                                  "Azimuth is clockwise from north: 0° = N-S, 90° = E-W.")
-        h_az = c1.number_input("Azimuth (°, clockwise from N)", 0.0, 179.0, 0.0, step=5.0, key="h_az",
-                               disabled=hcomb != "azimuth")
+                             help="Definitions after Albarello & Lunedei (2013). RotDpp and single azimuth rotate the "
+                                  "two horizontal time series before the FFT. Azimuth is clockwise from north: "
+                                  "0° = N-S, 90° = E-W.")
         ko_b = c2.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0, key="hb")
         fmin = c3.number_input("f min (Hz)", 0.01, 5.0, 0.05)
         fmax = c4.number_input("f max (Hz)", 1.0, 100.0, 25.0)
+        c1, c2, c3, c4 = st.columns(4)
+        h_az = c1.number_input("Azimuth (°, clockwise from N)", 0.0, 179.0, 0.0, step=5.0, key="h_az",
+                               disabled=hcomb != "azimuth", help="Single azimuth only.")
+        rot_step = c2.number_input("Azimuthal interval (°)", 1.0, 45.0, 5.0, step=1.0, key="rot_step",
+                                   disabled=hcomb != "rotdpp", help="RotDpp only: azimuths 0, step, … < 180°.")
+        rot_pp = c3.number_input("ppth percentile (%)", 0.0, 100.0, 50.0, step=5.0, key="rot_pp",
+                                 disabled=hcomb != "rotdpp",
+                                 help="RotDpp only: 50 = RotD50 (median over directions), 100 = RotD100 (maximum).")
+        c1, c2, c3, c4 = st.columns(4)
+        f0_dist = c1.selectbox("Distribution of resonance (f0)", ["lognormal", "normal"], key="f0_dist",
+                               help="Used for the f0 ± 1σ band of the individual curves' f0.")
+        curve_dist = c2.selectbox("Distribution of mean curve", ["lognormal", "normal"], key="curve_dist",
+                                  help="Lognormal: geometric mean ×/÷ e^σ (SESAME practice, never below zero). "
+                                       "Normal: arithmetic mean ± σ.")
         c1, c2, c3, c4 = st.columns(4)
         pfmin = c1.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1)
         pfmax = c2.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0)
@@ -604,15 +617,23 @@ with tab_hv:
             win = c1.number_input("Window length (s)", 10.0, 600.0, 100.0)
             ovl = c2.slider("Overlap", 0.0, 0.9, 0.5)
             trans = c3.number_input("Anti-trigger: reject if 1-s RMS > × median", 1.5, 20.0, 3.0)
+            show_pw = st.checkbox("Also show H/V from averaged spectral powers √(⟨H²⟩/⟨V²⟩) (Albarello & Lunedei "
+                                  "2013)", True, key="show_pw",
+                                  help="Ratio of the window-averaged horizontal and vertical powers instead of the "
+                                       "average of per-window ratios; shown to be much less biased with tens of "
+                                       "windows.")
         else:
             c1, c2, c3 = st.columns(3)
             s_len = c1.number_input("S window length (s)", 10.0, 300.0, 60.0)
             snr = c2.number_input("Min spectral SNR", 1.0, 20.0, 5.0)
             p_pad = c3.number_input("Pre-P noise ends before P (s)", 0.0, 30.0, 5.0)
-    cfg = HVSRConfig(h_combine=hcomb, azimuth_deg=h_az, ko_b=ko_b,
+    cfg = HVSRConfig(h_combine=hcomb, azimuth_deg=h_az, rot_step_deg=rot_step, rot_percentile=rot_pp, ko_b=ko_b,
                      f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
-                     peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur))
-    h_txt = f"azimuth {h_az:g}°" if hcomb == "azimuth" else hcomb
+                     peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur),
+                     f0_dist=f0_dist, curve_dist=curve_dist)
+    h_txt = (f"azimuth {h_az:g}°" if hcomb == "azimuth" else
+             f"RotD{rot_pp:g} ({rot_step:g}° steps)" if hcomb == "rotdpp" else hcomb)
+    show_pw = mode.startswith("Ambient") and st.session_state.get("show_pw", True)
     if mode.startswith("Ambient"):
         cfg.noise_win_s, cfg.noise_overlap, cfg.transient_max = win, ovl, trans
     else:
@@ -623,9 +644,9 @@ with tab_hv:
     results = {}
     summary_rows = st.session_state.setdefault("summary_rows", {})
     if mode.startswith("Ambient"):
-        curves, n_rej = [], 0
+        curves, n_rej, power = [], 0, {}
         for i in use:
-            c, nr = mhvsr_curves(proc[i], records[i].fs, cfg)
+            c, nr = mhvsr_curves(proc[i], records[i].fs, cfg, power=power)
             curves += c
             n_rej += nr
         st.caption(f"{len(curves)} windows of {cfg.noise_win_s:g} s; {n_rej} rejected by the anti-trigger.")
@@ -756,12 +777,12 @@ with tab_hv:
         kept_ix = [i for i in idx if d["keep"][i]]
         rej_ix = [i for i in idx if not d["keep"][i]]
         # 1. mean f0 ± 1σ of the individual curves (lognormal), shaded band behind everything
-        if np.isfinite(s["f0_curves_sigma_ln"]):
-            f_lo = s["f0_curves_lnmean_Hz"] * np.exp(-s["f0_curves_sigma_ln"])
-            f_hi = s["f0_curves_lnmean_Hz"] * np.exp(s["f0_curves_sigma_ln"])
-            fig.add_vrect(x0=f_lo, x1=f_hi, fillcolor="rgba(230,80,80,0.15)", line_width=0, layer="below")
+        f_c, f_lo, f_hi = s["f0_band_Hz"]
+        if np.isfinite(f_lo):
+            fig.add_vrect(x0=max(f_lo, cfg.f_min), x1=f_hi, fillcolor="rgba(230,80,80,0.15)", line_width=0,
+                          layer="below")
             fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=(
-                f"f0 of curves ±1σ: {s['f0_curves_lnmean_Hz']:.3f} Hz ({f_lo:.3f}–{f_hi:.3f})"),
+                f"f0 of curves ±1σ ({s['f0_dist']}): {f_c:.3f} Hz ({f_lo:.3f}–{f_hi:.3f})"),
                 marker=dict(symbol="square", size=12, color="rgba(230,80,80,0.35)")))
         # 2. individual curves: accepted light grey, rejected light red
         for j, i in enumerate(kept_ix):
@@ -773,13 +794,18 @@ with tab_hv:
                                        name=f"rejected curves ({int((~d['keep']).sum())})", showlegend=j == 0,
                                        line=dict(width=0.7, color="rgba(220,60,60,0.35)", dash="dot")))
         # 3. mean ×/÷ e^σ as dashed lines
+        sd_lab = "mean ×/÷ e^σ (±1σ)" if s["curve_dist"] == "lognormal" else "mean ± σ (±1σ)"
         if np.isfinite(d["hi"]).any():
-            fig.add_trace(go.Scatter(x=f, y=d["hi"], name="mean ×/÷ e^σ (±1σ)", legendgroup="sd",
+            fig.add_trace(go.Scatter(x=f, y=d["hi"], name=sd_lab, legendgroup="sd",
                                      line=dict(color="black", width=1.6, dash="dash")))
             fig.add_trace(go.Scatter(x=f, y=d["lo"], showlegend=False, legendgroup="sd",
                                      line=dict(color="black", width=1.6, dash="dash")))
         # 4. mean curve, bold, on top of the curves
-        fig.add_trace(go.Scatter(x=f, y=d["hv"], name="lognormal mean", line=dict(color="black", width=3.2)))
+        fig.add_trace(go.Scatter(x=f, y=d["hv"], name=f"{s['curve_dist']} mean", line=dict(color="black", width=3.2)))
+        pw_curve = power_ratio_hv(power) if (name == "MHVSR" and show_pw) else None
+        if pw_curve is not None:
+            fig.add_trace(go.Scatter(x=f, y=pw_curve, name=f"√(⟨H²⟩/⟨V²⟩), {power['n']} windows (A&L 2013)",
+                                     line=dict(color="#1f6fd1", width=2.0, dash="dashdot")))
         # 5. peaks of the individual accepted curves, and of the mean curve
         ok = d["keep"] & np.isfinite(d["curve_f0"])
         if ok.any():
@@ -798,6 +824,7 @@ with tab_hv:
                                      name=f"secondary peak {s['f_sec_Hz']:.3f} Hz",
                                      marker=dict(symbol="triangle-up", size=11, color="purple")))
         y_top = np.nanmax([np.nanmax(d["hv"]), np.nanmax(d["hi"]) if np.isfinite(d["hi"]).any() else 0,
+                           np.nanmax(pw_curve) if pw_curve is not None and np.isfinite(pw_curve).any() else 0,
                            np.nanmax(d["curve_A0"][ok]) if ok.any() else 0])
         fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)", range=[np.log10(cfg.f_min), np.log10(cfg.f_max)]),
                           yaxis=dict(title="H/V amplitude", range=[0, 1.1 * y_top]),
@@ -805,9 +832,11 @@ with tab_hv:
                           legend=dict(x=1.01, y=1.0, xanchor="left", font=dict(size=11)))
         st.plotly_chart(fig, width="stretch")
         single_curve = int(d["keep"].sum()) < 2
-        st.caption("Grey = accepted curves, red dotted = rejected (Cox et al. 2020), bold black = lognormal mean, "
-                   "dashed = mean ×/÷ e^σ (±1σ), circles = peak of each accepted curve, green diamond = peak of the "
-                   "mean (f0, A0), red band = lognormal mean ± 1σ of the curves' f0."
+        st.caption(f"Grey = accepted curves, red dotted = rejected (Cox et al. 2020), bold black = {s['curve_dist']} "
+                   f"mean, dashed = {sd_lab}, circles = peak of each accepted curve, green diamond = peak of the "
+                   f"mean (f0, A0), red band = {s['f0_dist']} mean ± 1σ of the curves' f0."
+                   + (" Blue dash-dot = H/V from window-averaged powers √(⟨H²⟩/⟨V²⟩), Albarello & Lunedei (2013) "
+                      "procedure 'a' (all windows passing the anti-trigger)." if pw_curve is not None else "")
                    + (f" {len(idx)} of {n_cv} curves are drawn; all are used in the statistics."
                       if step > 1 else "")
                    + (" With a single curve (one earthquake) there is no spread: upload several earthquakes of this "
@@ -845,8 +874,12 @@ with tab_hv:
             st.markdown(f"Single layer over half-space: depth ≈ **{depth_from_f0(s['f0_Hz'], vs):.0f} m** "
                         "(H = Vs / 4f0). Velocity and thickness trade off: this is not a unique answer.")
 
-        out = pd.DataFrame(dict(freq_Hz=f, hv_mean=d["hv"], hv_minus_1sd=d["lo"], hv_plus_1sd=d["hi"],
-                                sigma_ln=d["sigma_ln"], n_curves=d["n"]))
+        out = pd.DataFrame({"freq_Hz": f, f"hv_{s['curve_dist']}_mean": d["hv"], "hv_minus_1sd": d["lo"],
+                            "hv_plus_1sd": d["hi"],
+                            ("sigma_ln" if s["curve_dist"] == "lognormal" else "sigma"): d["sigma_ln"],
+                            "n_curves": d["n"]})
+        if pw_curve is not None:
+            out["hv_power_ratio_AL2013"] = pw_curve
         meta = dict(method=name, software=f"seismoanalytic {__version__}", summary=s,
                     settings={k_: v for k_, v in cfg.__dict__.items()},
                     records=[labels[i] for i in use])
@@ -951,8 +984,13 @@ with tab_about:
 **Method (default settings)**
 - Spectra: 5 % Tukey taper, FFT, Konno & Ohmachi (1998) smoothing with b = 20, applied from the FFT bins
   to a log-spaced grid of 250 frequencies (0.05–25 Hz).
-- Horizontal component: geometric mean √(E·N) by default; quadratic mean, total horizontal, arithmetic mean,
-  RotD50 (median over azimuths 0–180° of the rotated horizontal, 5° steps) or a single azimuth are options.
+- Horizontal component (definitions of Albarello & Lunedei 2013): geometric mean √(E·N) by default; arithmetic
+  mean (E+N)/2, quadratic mean = squared average √((E²+N²)/2), vector summation = total horizontal energy
+  √(E²+N²), maximum horizontal value max(E, N), RotDpp (ppth percentile over azimuths 0–180° of the rotated
+  horizontal; 50 = RotD50, 100 = RotD100) or a single azimuth.
+- Mean curve: lognormal (geometric mean ×/÷ e^σ, default) or normal (mean ± σ). f0 of the individual curves:
+  lognormal or normal mean ± 1σ (red band). Optional reference curve √(⟨H²⟩/⟨V²⟩) from window-averaged powers
+  (Albarello & Lunedei 2013, procedure 'a').
 - Azimuthal HVSR (ambient noise): H/V of the horizontals rotated to every azimuth (clockwise from north), with
   f0 and A0 per azimuth and f0 statistics pooled over all azimuths.
 - Ambient noise (MHVSR): 100-s windows, 50 % overlap; a window is rejected when its loudest 1-s RMS exceeds
@@ -981,6 +1019,8 @@ with tab_about:
 
 **References**
 - Konno, K. & Ohmachi, T. (1998). BSSA 88(1), 228–241.
+- Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
+  estimates. GJI 194(2), 936–951.
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
 - Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). GJI 221(3), 2170–2183.
 - Nigam, N. C. & Jennings, P. C. (1969). BSSA 59(2), 909–922.

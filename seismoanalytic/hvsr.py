@@ -25,7 +25,10 @@ class HVSRConfig:
     h_combine: str = "geometric"          # one of H_COMBINE (below)
     h_use: str | None = None              # None = combine E and N; "E" or "N" = that component only
     azimuth_deg: float = 0.0              # h_combine "azimuth": direction clockwise from north (0 = N-S, 90 = E-W)
-    rot_step_deg: float = 5.0             # h_combine "rotd50": azimuth step for the median over 0-180 deg
+    rot_step_deg: float = 5.0             # h_combine "rotdpp": azimuth interval over 0-180 deg
+    rot_percentile: float = 50.0          # h_combine "rotdpp": percentile over azimuths (50 = RotD50, 100 = RotD100)
+    curve_dist: str = "lognormal"         # statistics of the mean H/V curve across curves: "lognormal" or "normal"
+    f0_dist: str = "lognormal"            # distribution of the per-curve f0 used for the f0 ± 1σ band
     taper: float = 0.05                   # Tukey taper fraction
     # peaks and statistics
     peak_fmin: float = 0.1
@@ -60,12 +63,13 @@ class HVSRConfig:
 
 
 # ---------------------------------------------------------------- basic H/V
-H_COMBINE = {
+H_COMBINE = {          # names after Albarello & Lunedei (2013, GJI 194, 936-951); aliases as used in hvsrpy
     "geometric": "Geometric mean √(E·N)",
-    "quadratic": "Quadratic mean √((E²+N²)/2)",
-    "total": "Total horizontal √(E²+N²)",
     "arithmetic": "Arithmetic mean (E+N)/2",
-    "rotd50": "RotD50: median over azimuths 0–180°",
+    "quadratic": "Quadratic mean = squared average √((E²+N²)/2)",
+    "total": "Vector summation = total horizontal energy √(E²+N²)",
+    "maximum": "Maximum horizontal value max(E, N)",
+    "rotdpp": "RotDpp: percentile over azimuths 0–180°",
     "azimuth": "Single azimuth",
 }
 
@@ -81,29 +85,37 @@ def combine_h(e, n, mode: str = "geometric"):
         return np.sqrt(e ** 2 + n ** 2)
     if mode == "arithmetic":
         return (e + n) / 2.0
+    if mode == "maximum":
+        return np.maximum(e, n)
     raise ValueError(mode)
 
 
 def spectra_for_hv(seg: dict, dt: float, cfg: HVSRConfig) -> dict:
     """Smoothed spectra of E, N, Z, plus 'H' when the horizontal comes from rotated time series
-    (rotd50: median over azimuths 0 to 180 deg in cfg.rot_step_deg steps; azimuth: one direction)."""
+    (rotdpp: cfg.rot_percentile-th percentile over azimuths 0 to 180 deg in cfg.rot_step_deg steps, as in
+    Boore 2010's RotDnn but applied to the smoothed amplitude spectrum; "rotd50" is kept as an alias for 50;
+    azimuth: one direction)."""
     spec = smoothed_spectra(seg, dt, cfg.grid, cfg.ko_b, cfg.taper)
-    if cfg.h_use is None and cfg.h_combine in ("rotd50", "azimuth"):
+    if cfg.h_use is None and cfg.h_combine in ("rotdpp", "rotd50", "azimuth"):
         az = [cfg.azimuth_deg] if cfg.h_combine == "azimuth" else np.arange(0.0, 180.0, cfg.rot_step_deg)
         R = rotated_smoothed(seg["E"], seg["N"], dt, cfg.grid, az, cfg.ko_b, cfg.taper)
-        spec["H"] = R[0] if cfg.h_combine == "azimuth" else np.median(R, axis=0)
+        pp = 50.0 if cfg.h_combine == "rotd50" else cfg.rot_percentile
+        spec["H"] = R[0] if cfg.h_combine == "azimuth" else np.percentile(R, pp, axis=0)
     return spec
+
+
+def h_spectrum(spec: dict, cfg: HVSRConfig) -> np.ndarray:
+    """The horizontal amplitude spectrum used in H/V (combined, rotated or one component)."""
+    if cfg.h_use is not None:
+        return spec[cfg.h_use]
+    if "H" in spec:
+        return spec["H"]
+    return combine_h(spec["E"], spec["N"], cfg.h_combine)
 
 
 def hv_of(spec: dict, cfg: HVSRConfig) -> np.ndarray:
     with np.errstate(divide="ignore", invalid="ignore"):
-        if cfg.h_use is not None:
-            h = spec[cfg.h_use]
-        elif "H" in spec:
-            h = spec["H"]
-        else:
-            h = combine_h(spec["E"], spec["N"], cfg.h_combine)
-        return h / spec["Z"]
+        return h_spectrum(spec, cfg) / spec["Z"]
 
 
 def pick_f0(curve, cfg: HVSRConfig, fmin=None, fmax=None, interior=False):
@@ -162,6 +174,42 @@ def log_stats(curves, min_curves: int = 3):
         mu, sd = np.nanmean(L, axis=0), np.nanstd(L, axis=0, ddof=1)
     mu[n < min_curves], sd[n < min_curves] = np.nan, np.nan
     return np.exp(mu), np.exp(mu - sd), np.exp(mu + sd), sd, n
+
+
+def normal_stats(curves, min_curves: int = 3):
+    """Normal (arithmetic) mean and ±1σ across curves (NaN = masked); same return layout as log_stats():
+    (mean, mean − σ, mean + σ, σ, n_valid)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        C = np.asarray(curves, float)
+        n = np.isfinite(C).sum(axis=0)
+        mu, sd = np.nanmean(C, axis=0), np.nanstd(C, axis=0, ddof=1)
+    mu[n < min_curves], sd[n < min_curves] = np.nan, np.nan
+    return mu, mu - sd, mu + sd, sd, n
+
+
+def curve_stats(curves, cfg: HVSRConfig, min_curves: int | None = None):
+    """Mean curve and ±1σ with the distribution chosen in cfg.curve_dist."""
+    m = cfg.min_curves if min_curves is None else min_curves
+    if cfg.curve_dist == "normal":
+        return normal_stats(curves, m)
+    if cfg.curve_dist == "lognormal":
+        return log_stats(curves, m)
+    raise ValueError(cfg.curve_dist)
+
+
+def f0_band(fn, dist: str = "lognormal"):
+    """Centre and ±1σ range of per-curve f0 values: lognormal (exp(mean ln f) ×/÷ e^σ) or normal (mean ± σ).
+    Returns (centre, low, high); NaN when fewer than 2 values."""
+    fn = np.asarray(fn, float)
+    fn = fn[np.isfinite(fn)]
+    if len(fn) < 2:
+        return (float(np.exp(np.log(fn).mean())) if len(fn) else np.nan), np.nan, np.nan
+    if dist == "normal":
+        mu, sd = fn.mean(), fn.std(ddof=1)
+        return float(mu), float(mu - sd), float(mu + sd)
+    mu, sd = np.log(fn).mean(), np.log(fn).std(ddof=1)
+    return float(np.exp(mu)), float(np.exp(mu - sd)), float(np.exp(mu + sd))
 
 
 def fdwra(curves, cfg: HVSRConfig, max_iter: int = 50) -> np.ndarray:
@@ -254,26 +302,47 @@ def _record_range(data: dict, fs: float, cfg: HVSRConfig, t0, t1):
     return a, b
 
 
-def noise_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
+def noise_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig, power: dict | None = None):
     """MHVSR: H/V curves of all transient-free windows between samples a and b.
-    Returns (curves, n_rejected_by_anti_trigger)."""
+    power: optional accumulator {"H2": sum of H², "V2": sum of V², "n": windows}, filled for
+    power_ratio_hv(). Returns (curves, n_rejected_by_anti_trigger)."""
     g = cfg.grid
+    low = g < cfg.noise_min_cycles / cfg.noise_win_s
     starts, n_win, n_rej = _quiet_windows(data, fs, a, b, cfg)
     curves = []
     for s in starts:
         seg = {c: data[c][s:s + n_win] for c in "ENZ"}
-        hv = hv_of(spectra_for_hv(seg, 1.0 / fs, cfg), cfg)
-        hv[g < cfg.noise_min_cycles / cfg.noise_win_s] = np.nan
+        spec = spectra_for_hv(seg, 1.0 / fs, cfg)
+        hv = hv_of(spec, cfg)
+        hv[low] = np.nan
         curves.append(hv)
+        if power is not None:
+            power["H2"] = power.get("H2", 0.0) + h_spectrum(spec, cfg) ** 2
+            power["V2"] = power.get("V2", 0.0) + spec["Z"] ** 2
+            power["n"] = power.get("n", 0) + 1
+            power["low"] = low
     return curves, n_rej
 
 
-def mhvsr_curves(data: dict, fs: float, cfg: HVSRConfig, t0: float | None = None, t1: float | None = None):
+def mhvsr_curves(data: dict, fs: float, cfg: HVSRConfig, t0: float | None = None, t1: float | None = None,
+                 power: dict | None = None):
     """Noise windows over [t0, t1] s of a record (default: whole record minus the edges)."""
     a, b = _record_range(data, fs, cfg, t0, t1)
     if b - a < cfg.noise_win_s * fs:
         return [], 0
-    return noise_windows(data, fs, a, b, cfg)
+    return noise_windows(data, fs, a, b, cfg, power)
+
+
+def power_ratio_hv(power: dict) -> np.ndarray:
+    """H/V as the square root of the ratio of the window-averaged horizontal and vertical spectral powers,
+    sqrt(<H²> / <V²>) (Albarello & Lunedei 2013, GJI 194, 936-951, their averaging procedure 'a'), which they
+    show is far less biased than averaging the per-window H/V ratios when many (tens of) windows are used."""
+    if not power or not power.get("n"):
+        return None
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = np.sqrt(power["H2"] / power["V2"])
+    r[power["low"]] = np.nan
+    return r
 
 
 # ---------------------------------------------------------------- azimuthal HVSR
@@ -311,7 +380,7 @@ def azimuthal_stats(azimuths, curves, cfg: HVSRConfig) -> dict:
     for j in range(na):
         cj = curves[:, j, :]
         keep = fdwra(cj, cfg) if len(cj) else np.zeros(0, bool)
-        m, _, _, _, _ = log_stats(cj[keep], min(cfg.min_curves, max(int(keep.sum()), 1))) if keep.any() else (
+        m, _, _, _, _ = curve_stats(cj[keep], cfg, min(cfg.min_curves, max(int(keep.sum()), 1))) if keep.any() else (
             np.full(len(g), np.nan),) * 5
         hv[j] = m
         pk = peak_summary(m, cfg) if np.isfinite(m).any() else dict(f0_Hz=np.nan, A0=np.nan)
@@ -377,7 +446,7 @@ def site_stats(curves, win_len: float, cfg: HVSRConfig):
     if curves.ndim != 2 or not len(curves):
         return None
     keep = fdwra(curves, cfg)
-    hv, lo, hi, sd, n = log_stats(curves[keep], cfg.min_curves)
+    hv, lo, hi, sd, n = curve_stats(curves[keep], cfg)
     if not np.isfinite(hv).any():
         return None
     pk = peak_summary(hv, cfg)
@@ -396,6 +465,7 @@ def site_stats(curves, win_len: float, cfg: HVSRConfig):
                    f0_curves_std_Hz=fn.std(ddof=1) if len(fn) > 1 else np.nan,
                    T0_curves_mean_s=(1 / fn).mean() if len(fn) else np.nan,
                    T0_curves_std_s=(1 / fn).std(ddof=1) if len(fn) > 1 else np.nan,
+                   f0_band_Hz=f0_band(fn, cfg.f0_dist), f0_dist=cfg.f0_dist, curve_dist=cfg.curve_dist,
                    sesame_reliable=f"{n_rel}/3", sesame_clear=f"{n_clear}/6",
                    reliable=n_rel == 3, clear_peak=n_clear >= 5)
     # peak of every curve (kept and rejected), searched where the per-curve f0 statistics search it:

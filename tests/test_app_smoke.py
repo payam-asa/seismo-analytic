@@ -34,11 +34,20 @@ def test_hvsr_tab_new_options_run():
     _run(at)
     at.sidebar.slider[0].set_value(10)
     _run(at)
-    for comb in ("rotd50", "arithmetic", "azimuth"):
+    for comb in ("rotdpp", "arithmetic", "azimuth"):
         at.selectbox(key="hcomb").set_value(comb)
         _run(at)
     at.number_input(key="h_az").set_value(90.0)
     _run(at)
+    for comb in ("maximum", "rotdpp"):
+        at.selectbox(key="hcomb").set_value(comb)
+        _run(at)
+    at.number_input(key="rot_step").set_value(15.0)
+    at.number_input(key="rot_pp").set_value(100.0)
+    at.selectbox(key="f0_dist").set_value("normal")
+    at.selectbox(key="curve_dist").set_value("normal")
+    _run(at)
+    assert any("A&L" in str(c.value) or "Albarello" in str(c.value) for c in at.caption)
     at.selectbox(key="az_step").set_value(30)
     at.checkbox(key="az_run").set_value(True)
     _run(at)

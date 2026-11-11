@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- HVSR: horizontal combinations named after Albarello & Lunedei (2013): maximum horizontal value max(E, N) added;
+  quadratic mean (= squared average) and vector summation (= total horizontal energy) labelled with both names.
+- HVSR: RotDpp with adjustable azimuthal interval and percentile (50 = RotD50, 100 = RotD100); "rotd50" kept as alias.
+- HVSR: choice of normal or lognormal statistics for the mean curve and for the f0 ± 1σ band.
+- MHVSR: optional reference curve sqrt(<H²>/<V²>) from window-averaged powers (Albarello & Lunedei 2013, procedure a).
 - HVSR: new horizontal combinations: arithmetic mean, RotD50 (median over azimuths 0–180°) and single azimuth.
 - HVSR: azimuthal H/V for ambient noise: heat map of H/V against frequency and azimuth, f0 and A0 per
   azimuth, f0 statistics pooled over all azimuths, CSV downloads.
