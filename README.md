@@ -66,6 +66,8 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
 
 - Konno, K. & Ohmachi, T. (1998). Ground-motion characteristics estimated from spectral ratio between horizontal
   and vertical components of microtremor. BSSA 88(1), 228–241.
+- Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
+  estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
 - Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). A statistical representation and frequency-domain
   window-rejection algorithm for single-station HVSR measurements. GJI 221(3), 2170–2183.

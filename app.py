@@ -1020,7 +1020,7 @@ with tab_about:
 **References**
 - Konno, K. & Ohmachi, T. (1998). BSSA 88(1), 228–241.
 - Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
-  estimates. GJI 194(2), 936–951.
+  estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
 - Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). GJI 221(3), 2170–2183.
 - Nigam, N. C. & Jennings, P. C. (1969). BSSA 59(2), 909–922.
