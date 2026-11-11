@@ -5,7 +5,7 @@ Install it separately to run this script:   pip install hvsrpy ipython
 
 Usage
     python scripts/validate_hvsrpy.py                       # synthetic records with known f0 and A0
-    python scripts/validate_hvsrpy.py E.mseed N.mseed Z.mseed [--label STA]   # one real 3-component record
+    python scripts/validate_hvsrpy.py *.mseed --label STA --out ~/Desktop/check   # real records (E, N, Z files)
 Writes  validation/hvsrpy_comparison.csv  and  validation/hvsrpy_comparison.png
 
 Both programs get the same settings: 100-s windows without overlap, linear detrend, 10 % Tukey taper,
@@ -33,9 +33,10 @@ CFG = HVSRConfig(f_min=0.2, f_max=20.0, n_freq=200, ko_b=40.0, taper=0.1, noise_
                  transient_max=1e9, edge_s=0.0, min_curves=1, peak_fmin=0.2, peak_fmax=15.0)
 
 
-def run_seismoanalytic(data: dict, fs: float, rejection: bool, hvsrpy_order: bool = False):
+def run_seismoanalytic(recs: list, rejection: bool, hvsrpy_order: bool = False):
+    """recs: list of (data, fs); the windows of all records are pooled."""
     cfg = replace(CFG, combine_before_smoothing=hvsrpy_order)
-    curves = np.array(mhvsr_curves(data, fs, cfg)[0])
+    curves = np.array([c for data, fs in recs for c in mhvsr_curves(data, fs, cfg)[0]])
     keep = fdwra(curves, CFG) if rejection else np.ones(len(curves), bool)
     mean, lo, hi, sd, _ = log_stats(curves[keep], 1)
     pk = peak_summary(mean, CFG)
@@ -47,11 +48,10 @@ def run_seismoanalytic(data: dict, fs: float, rejection: bool, hvsrpy_order: boo
                 f0_win=float(np.exp(np.log(fn).mean())), sig_f0=float(np.log(fn).std(ddof=1)))
 
 
-def run_hvsrpy(data: dict, fs: float, rejection: bool):
+def run_hvsrpy(recs: list, rejection: bool):
     import hvsrpy
-    dt = 1.0 / fs
-    rec = hvsrpy.SeismicRecording3C(hvsrpy.TimeSeries(data["N"], dt), hvsrpy.TimeSeries(data["E"], dt),
-                                    hvsrpy.TimeSeries(data["Z"], dt))
+    hrecs = [hvsrpy.SeismicRecording3C(hvsrpy.TimeSeries(d["N"], 1.0 / fs), hvsrpy.TimeSeries(d["E"], 1.0 / fs),
+                                       hvsrpy.TimeSeries(d["Z"], 1.0 / fs)) for d, fs in recs]
     pre = hvsrpy.HvsrPreProcessingSettings()
     pre.window_length_in_seconds = WIN
     pre.detrend = "linear"
@@ -59,7 +59,7 @@ def run_hvsrpy(data: dict, fs: float, rejection: bool):
     pro.window_type_and_width = ["tukey", CFG.taper]
     pro.smoothing = dict(operator="konno_and_ohmachi", bandwidth=CFG.ko_b, center_frequencies_in_hz=CFG.grid)
     pro.method_to_combine_horizontals = "geometric_mean"
-    srecs = hvsrpy.preprocess([rec], pre)
+    srecs = hvsrpy.preprocess(hrecs, pre)
     hv = hvsrpy.process(srecs, pro)
     n_all = int(len(hv.valid_window_boolean_mask))
     if rejection:
@@ -72,12 +72,12 @@ def run_hvsrpy(data: dict, fs: float, rejection: bool):
                 sig_f0=float(hv.std_fn_frequency(distribution="lognormal")))
 
 
-def compare(label: str, data: dict, fs: float, truth: tuple | None = None):
+def compare(label: str, recs: list, truth: tuple | None = None):
     rows, curves = [], {}
     for rej in (False, True):
-      b = run_hvsrpy(data, fs, rej)
+      b = run_hvsrpy(recs, rej)
       for order in (True, False):
-        a = run_seismoanalytic(data, fs, rej, order)
+        a = run_seismoanalytic(recs, rej, order)
         band = (a["freq"] >= 0.3) & (a["freq"] <= 10.0) & np.isfinite(a["mean"]) & np.isfinite(b["mean"])
         rel = np.abs(a["mean"][band] / b["mean"][band] - 1.0)
         far = (a["freq"] > 4 * a["f0"]) | (a["freq"] < a["f0"] / 4)     # away from the resonance
@@ -98,7 +98,8 @@ def compare(label: str, data: dict, fs: float, truth: tuple | None = None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("files", nargs="*", help="E N Z files of one record (MiniSEED, SAC, ...)")
+    ap.add_argument("files", nargs="*", help="E, N, Z files of one or more records (MiniSEED, SAC, ...); the windows "
+                                            "of all records are pooled, e.g. many short noise records of one station")
     ap.add_argument("--label", default="record")
     ap.add_argument("--out", default="validation")
     args = ap.parse_args()
@@ -106,15 +107,16 @@ def main():
     cases = []
     if args.files:
         from seismoanalytic.io import read_obspy_files
-        r = read_obspy_files(args.files)[0]
-        cases.append((args.label, r.data, r.fs, None))
+        rs = read_obspy_files(args.files)
+        print(f"{len(rs)} record(s), {sum(r.duration for r in rs) / 60:.1f} min in total")
+        cases.append((f"{args.label} ({len(rs)} records)", [(r.data, r.fs) for r in rs], None))
     else:
         for f0, a0, seed in ((0.5, 3.0, 11), (1.0, 4.0, 12), (3.0, 5.0, 13), (8.0, 3.0, 14)):
             rec = noise_with_resonance(f0=f0, a0=a0, fs=100.0, duration_s=3600, seed=seed)
-            cases.append((f"synthetic f0={f0:g} Hz A0={a0:g}", rec.data, rec.fs, (f0, a0)))
+            cases.append((f"synthetic f0={f0:g} Hz A0={a0:g}", [(rec.data, rec.fs)], (f0, a0)))
     rows, figs = [], []
-    for label, data, fs, truth in cases:
-        r, c = compare(label, data, fs, truth)
+    for label, recs, truth in cases:
+        r, c = compare(label, recs, truth)
         rows += r
         figs.append((label, c))
         print(pd.DataFrame(r).round(4).to_string(index=False), "\n")
