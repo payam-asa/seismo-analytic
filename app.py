@@ -13,7 +13,8 @@ from plotly.subplots import make_subplots
 
 from seismoanalytic import __version__
 from seismoanalytic.hvsr import (H_COMBINE, HVSRConfig, azimuthal_stats, depth_from_f0, ehvsr_curves,
-                                 mhvsr_azimuthal, mhvsr_curves, power_ratio_hv, site_stats)
+                                 geopsy_hv_text, mhvsr_azimuthal, mhvsr_curves, power_ratio_hv,
+                                 site_stats)
 from seismoanalytic.intensity import (G as G_ACC, arias_buildup, asi, default_periods, horizontal_spectra,
                                       housner_si, response_spectra, time_domain_ims)
 from seismoanalytic.io import read_any
@@ -629,6 +630,11 @@ with tab_hv:
         curve_dist = c2.selectbox("Distribution of mean curve", ["lognormal", "normal"], key="curve_dist",
                                   help="Lognormal: geometric mean ×/÷ e^σ (SESAME practice, never below zero). "
                                        "Normal: arithmetic mean ± σ.")
+        h_first = c3.checkbox("Combine E, N before smoothing (hvsrpy order)", False, key="h_first",
+                              disabled=hcomb in ("rotdpp", "azimuth"),
+                              help="Default: smooth E and N, then combine (as Geopsy). On: combine the raw amplitude "
+                                   "spectra, then smooth (as hvsrpy). For random noise the combine-first order reads "
+                                   "about 7 % lower; see validation/README.md.")
         c1, c2, c3, c4 = st.columns(4)
         pfmin = c1.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1)
         pfmax = c2.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0)
@@ -652,9 +658,11 @@ with tab_hv:
     cfg = HVSRConfig(h_combine=hcomb, azimuth_deg=h_az, rot_step_deg=rot_step, rot_percentile=rot_pp, ko_b=ko_b,
                      f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
                      peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur),
-                     f0_dist=f0_dist, curve_dist=curve_dist)
+                     f0_dist=f0_dist, curve_dist=curve_dist,
+                     combine_before_smoothing=h_first and hcomb not in ("rotdpp", "azimuth"))
     h_txt = (f"azimuth {h_az:g}°" if hcomb == "azimuth" else
-             f"RotD{rot_pp:g} ({rot_step:g}° steps)" if hcomb == "rotdpp" else hcomb)
+             f"RotD{rot_pp:g} ({rot_step:g}° steps)" if hcomb == "rotdpp" else hcomb) + (
+             ", combined before smoothing" if cfg.combine_before_smoothing else "")
     show_pw = mode.startswith("Ambient") and st.session_state.get("show_pw", True)
     if mode.startswith("Ambient"):
         cfg.noise_win_s, cfg.noise_overlap, cfg.transient_max = win, ovl, trans
@@ -908,7 +916,12 @@ with tab_hv:
         buf = io.StringIO()
         buf.write("# " + json.dumps(meta, default=lambda o: None if isinstance(o, float) and not np.isfinite(o) else str(o)) + "\n")
         out.to_csv(buf, index=False)
-        st.download_button(f"Download {name} curve (CSV)", buf.getvalue(), file_name=f"{name.replace(' ', '_')}_curve.csv")
+        c1, c2 = st.columns(2)
+        c1.download_button(f"Download {name} curve (CSV)", buf.getvalue(), file_name=f"{name.replace(' ', '_')}_curve.csv")
+        c2.download_button(f"Download {name} in Geopsy .hv format", geopsy_hv_text(s, d, f"{name}, {h_txt}"),
+                           file_name=f"{name.replace(' ', '_')}.hv",
+                           help="Layout of Geopsy's .hv output: frequency, average, min and max (mean ÷/× e^σ), "
+                                "with f0 and peak amplitude in the header.")
 
         nf = lambda v, k=3: round(float(v), k) if v is not None and np.isfinite(v) else None  # noqa: E731
         stations = sorted({f"{records[i].station} {records[i].prefix}".strip() for i in use})
@@ -1013,6 +1026,8 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
   mean (E+N)/2, quadratic mean = squared average √((E²+N²)/2), vector summation = total horizontal energy
   √(E²+N²), maximum horizontal value max(E, N), RotDpp (ppth percentile over azimuths 0–180° of the rotated
   horizontal; 50 = RotD50, 100 = RotD100) or a single azimuth.
+- Order: E and N are smoothed and then combined (as Geopsy); optionally combined first and then smoothed (as hvsrpy),
+  which reads about 7 % lower for random noise. Validated against hvsrpy 2.1: see validation/README.md.
 - Mean curve: lognormal (geometric mean ×/÷ e^σ, default) or normal (mean ± σ). f0 of the individual curves:
   lognormal or normal mean ± 1σ (red band). Optional reference curve √(⟨H²⟩/⟨V²⟩) from window-averaged powers
   (Albarello & Lunedei 2013, procedure 'a').

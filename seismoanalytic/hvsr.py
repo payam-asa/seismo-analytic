@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import detrend, find_peaks
 
-from .spectra import log_grid, rotated_smoothed, smoothed_spectra
+from .spectra import log_grid, rotated_smoothed, smoothed_combined, smoothed_spectra
 
 
 @dataclass
@@ -29,6 +29,8 @@ class HVSRConfig:
     rot_percentile: float = 50.0          # h_combine "rotdpp": percentile over azimuths (50 = RotD50, 100 = RotD100)
     curve_dist: str = "lognormal"         # statistics of the mean H/V curve across curves: "lognormal" or "normal"
     f0_dist: str = "lognormal"            # distribution of the per-curve f0 used for the f0 ± 1σ band
+    combine_before_smoothing: bool = False  # True: combine raw E, N amplitudes, then smooth (hvsrpy order);
+    #                                       False: smooth E and N, then combine (Geopsy order, default)
     taper: float = 0.05                   # Tukey taper fraction
     # peaks and statistics
     peak_fmin: float = 0.1
@@ -101,6 +103,9 @@ def spectra_for_hv(seg: dict, dt: float, cfg: HVSRConfig) -> dict:
         R = rotated_smoothed(seg["E"], seg["N"], dt, cfg.grid, az, cfg.ko_b, cfg.taper)
         pp = 50.0 if cfg.h_combine == "rotd50" else cfg.rot_percentile
         spec["H"] = R[0] if cfg.h_combine == "azimuth" else np.percentile(R, pp, axis=0)
+    elif cfg.h_use is None and cfg.combine_before_smoothing:
+        spec["H"] = smoothed_combined(seg["E"], seg["N"], dt, cfg.grid,
+                                      lambda e, n: combine_h(e, n, cfg.h_combine), cfg.ko_b, cfg.taper)
     return spec
 
 
@@ -480,3 +485,27 @@ def site_stats(curves, win_len: float, cfg: HVSRConfig):
 def depth_from_f0(f0: float, vs: float) -> float:
     """Single layer over half-space: H = Vs / (4 f0)."""
     return vs / (4.0 * f0)
+
+
+# ---------------------------------------------------------------- export
+def geopsy_hv_text(summary: dict, detail: dict, title: str = "") -> str:
+    """H/V result in the layout of Geopsy's .hv output (version 1.1 header lines starting with '#', then
+    tab-separated Frequency, Average, Min, Max with Min/Max = mean ÷/× e^σ for lognormal statistics or
+    mean ∓ σ for normal). 'f0 from windows' is the per-curve f0 centre and its ±1σ range."""
+    f0c, f0lo, f0hi = summary.get("f0_band_Hz", (np.nan, np.nan, np.nan))
+    fmt = lambda v: "nan" if v is None or not np.isfinite(v) else f"{v:.6g}"  # noqa: E731
+    lines = ["# GEOPSY output version 1.1",
+             f"# Number of windows = {summary['n_kept']}",
+             f"# f0 from average\t{fmt(summary['f0_Hz'])}",
+             f"# Number of windows for f0 = {summary['n_f0_curves']}",
+             f"# f0 from windows\t{fmt(f0c)}\t{fmt(f0lo)}\t{fmt(f0hi)}",
+             f"# Peak amplitude\t{fmt(summary['A0'])}",
+             "# Position\t0 0 0",
+             "# Category\tDefault",
+             f"# Written by seismoanalytic; {title}; statistics {summary.get('curve_dist', 'lognormal')}"
+             .replace("; ; ", "; "),
+             "# Frequency\tAverage\tMin\tMax"]
+    for f, a, lo, hi in zip(detail["freqs"], detail["hv"], detail["lo"], detail["hi"]):
+        if np.isfinite(a):
+            lines.append(f"{f:.6g}\t{a:.6g}\t{fmt(lo)}\t{fmt(hi)}")
+    return "\n".join(lines) + "\n"

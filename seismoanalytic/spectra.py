@@ -82,6 +82,19 @@ def rotated_smoothed(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, 
     return A @ W.T
 
 
+def smoothed_combined(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, combine, b: float = 20.0,
+                      taper: float = 0.05, window: str = "Cosine (Tukey)") -> np.ndarray:
+    """Horizontal spectrum combined from the RAW amplitude spectra of E and N, then Konno-Ohmachi smoothed
+    (combine-then-smooth, the order used by hvsrpy). combine(e_amp, n_amp) -> h_amp. Same normalisation as
+    smoothed_spectra()."""
+    m = len(e)
+    W, nb = ko_matrix(m, dt, grid, b)
+    tap, T = taper_window(m, window, taper), m * dt
+    A = {k: np.abs(np.fft.rfft(detrend(np.asarray(x, float)) * tap))[1:nb + 1] * dt / np.sqrt(T)
+         for k, x in (("E", e), ("N", n))}
+    return W @ combine(A["E"], A["N"])
+
+
 def fourier(x: np.ndarray, dt: float, taper: float = 0.05):
     """Raw one-sided Fourier amplitude spectrum (units x s), DC dropped."""
     x = detrend(np.asarray(x, float)) * tukey(len(x), taper)

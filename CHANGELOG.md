@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Validation against hvsrpy 2.1 (scripts/validate_hvsrpy.py, validation/README.md): same processing order agrees to
+  0.2–0.6 % (median) on four synthetic sites; default order is less biased away from the peak (1.00–1.02 vs 0.93–0.95).
+- HVSR option "Combine E, N before smoothing (hvsrpy order)".
+- Geopsy-style .hv export for every HVSR result.
 - Input: SESAME ASCII (SAF) and PEER .AT2 readers (g → m/s², azimuth rotation to N/E, DWN flipped); records in
   physical units bypass the counts calibration. Upload label lists all formats (GCF, GSE2, K-NET, … via ObsPy).
 - HVSR: horizontal combinations named after Albarello & Lunedei (2013): maximum horizontal value max(E, N) added;

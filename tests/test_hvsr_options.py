@@ -85,3 +85,29 @@ def test_site_stats_reports_choices(rec):
     assert s["curve_dist"] == "normal" and s["f0_dist"] == "normal"
     c, lo, hi = s["f0_band_Hz"]
     assert c == pytest.approx(s["f0_curves_mean_Hz"]) and lo < c < hi
+
+
+def test_combine_before_smoothing_order(rec):
+    """Combine-then-smooth (hvsrpy order) reads lower than smooth-then-combine on random noise: for Rayleigh
+    amplitudes E[sqrt(A_E A_N)] / E[A] = Γ(1.25)² · 2^0.5 / sqrt(π/2) ≈ 0.927."""
+    from math import gamma, pi, sqrt
+    cfg = replace(CFG, combine_before_smoothing=True)
+    a = np.nanmedian(mhvsr_curves(rec.data, rec.fs, CFG)[0], axis=0)
+    b = np.nanmedian(mhvsr_curves(rec.data, rec.fs, cfg)[0], axis=0)
+    far = (CFG.grid > 4) & np.isfinite(a)
+    ratio = np.median(b[far] / a[far])
+    assert ratio == pytest.approx(gamma(1.25) ** 2 * sqrt(2) / sqrt(pi / 2), rel=0.02)
+
+
+def test_geopsy_hv_export(rec):
+    from seismoanalytic.hvsr import geopsy_hv_text
+    s, d = site_stats(mhvsr_curves(rec.data, rec.fs, CFG)[0], CFG.noise_win_s, CFG)
+    txt = geopsy_hv_text(s, d, "MHVSR")
+    head = [ln for ln in txt.splitlines() if ln.startswith("#")]
+    rows = np.array([[float(x) for x in ln.split("\t")] for ln in txt.splitlines() if not ln.startswith("#")])
+    assert head[0] == "# GEOPSY output version 1.1" and head[-1] == "# Frequency\tAverage\tMin\tMax"
+    assert f"# Number of windows = {s['n_kept']}" in head
+    assert float(head[2].split("\t")[1]) == pytest.approx(s["f0_Hz"], rel=1e-5)
+    ok = np.isfinite(d["hv"])
+    assert np.allclose(rows[:, 0], d["freqs"][ok], rtol=1e-5) and np.allclose(rows[:, 1], d["hv"][ok], rtol=1e-5)
+    assert np.all(rows[:, 2] <= rows[:, 1]) and np.all(rows[:, 3] >= rows[:, 1])
