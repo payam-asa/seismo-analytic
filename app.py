@@ -33,7 +33,8 @@ MOTION_COLORS = {"acceleration": "#222222", "velocity": "#1f4fd1", "displacement
 # ------------------------------------------------------------------ data loading
 @st.cache_data(show_spinner="Reading files…")
 def load_uploaded(payload: tuple, fs_text: float | None):
-    return read_any(list(payload), fs_text)
+    notes = []
+    return read_any(list(payload), fs_text, notes), notes
 
 
 @st.cache_data
@@ -127,12 +128,19 @@ with st.sidebar:
     source = st.radio("Data", ["Upload files", "Synthetic demo"], horizontal=True)
     records = []
     if source == "Upload files":
-        files = st.file_uploader("MiniSEED, SAC, TSPAIR or text (E N Z columns)", accept_multiple_files=True)
+        files = st.file_uploader("MiniSEED, SAC, GCF, GSE2, K-NET, SEISAN and other ObsPy formats; SAF (SESAME "
+                                 "ASCII); PEER .AT2 (3 files per record); TSPAIR; text (E N Z columns)",
+                                 accept_multiple_files=True,
+                                 help="Counts-based formats (MiniSEED, SAC, GCF, …) use the calibration factor below. "
+                                      "PEER files are in g and converted to m/s²; SAF files with UNITS m/s, mm/s, "
+                                      "m/s², cm/s² or g are converted to SI. These are not divided by the factor.")
         fs_text = st.number_input("Sample rate for text files without a time column (Hz)", value=100.0, min_value=0.1)
         if files:
             payload = tuple((f.name, f.getvalue()) for f in files)
             try:
-                records = load_uploaded(payload, fs_text)
+                records, read_notes = load_uploaded(payload, fs_text)
+                for n_ in read_notes:
+                    st.warning(n_)
             except Exception as e:  # noqa: BLE001
                 st.error(f"Could not read the files: {e}")
             if files and not records:
@@ -159,8 +167,12 @@ with st.sidebar:
                                 "HH channel or 1020000 for an HN accelerometer. The app divides the counts by it. "
                                 "1 = leave the data in counts.")
     calib = 1.0 / sens                       # units per count, used everywhere below
+    n_phys = sum(bool(r.units) for r in records)
+    if n_phys:
+        st.caption(f"{n_phys} of {len(records)} record(s) already in physical units (PEER / SAF): the calibration "
+                   "factor is not applied to them.")
     if sens == 1.0:
-        st.caption("Data in counts (no calibration factor set).")
+        st.caption("Data in counts (no calibration factor set)." if n_phys < len(records) else "")
     elif sens < 1.0:
         st.warning(f"{sens:.4g} is very small for a calibration factor. Station sheets list counts per unit "
                    "(e.g. 3000000000). Enter that number as it is, not 1 / value.")
@@ -183,7 +195,17 @@ if not records:
     st.markdown("Upload the E, N and Z files of one or more recordings in the sidebar, or try the synthetic demo.")
     st.stop()
 
-proc = [processed(r, (r.label, r.n, r.fs, tuple(r.source)), calib, do_detrend, band, despike) for r in records]
+def calib_of(r):
+    """Units per count for this record: files already in physical units are not scaled."""
+    return 1.0 if r.units else calib
+
+
+def is_cal(r) -> bool:
+    return bool(r.units) or calib != 1.0
+
+
+proc = [processed(r, (r.label, r.n, r.fs, tuple(r.source)), calib_of(r), do_detrend, band, despike)
+        for r in records]
 labels = [f"{i + 1}. {r.label or 'record'} ({r.duration / 60:.1f} min, {r.fs:g} Hz)" for i, r in enumerate(records)]
 
 tab_data, tab_gm, tab_spec, tab_hv, tab_about = st.tabs(["1 · Data", "2 · Ground motion", "3 · Fourier spectra",
@@ -271,7 +293,7 @@ with tab_data:
             for col in pk_df.columns[1:]:
                 show_pk[col] = [f"{v:.4f}" if "freq" in col else sci(v, 6) for v in pk_df[col]]
             st.dataframe(show_pk, hide_index=True, width="stretch")
-            u_sig = units(recorded_quantity(rk_.prefix), calibrated=calib != 1.0)[recorded_quantity(rk_.prefix)]
+            u_sig = units(recorded_quantity(rk_.prefix), calibrated=is_cal(rk_))[recorded_quantity(rk_.prefix)]
             st.caption(f"Fourier amplitude |FFT|·dt of the processed record as plotted (units: {u_sig}·s), "
                        "5 % cosine taper, DC removed. The spectrum is drawn with a min/max reduction per log-frequency "
                        "bin for speed; peaks in the table use every FFT bin."
@@ -292,7 +314,7 @@ with tab_data:
                                key="fhp", help="Applied after each integration to remove the drift that "
                                                "integration builds up from offsets and long-period noise. 0 = detrend only.")
         mo = motion_cached(proc[k][comp], rk.fs, rq, f_hp, (labels[k], comp, calib, do_detrend, band, despike))
-        un = units(rq, calibrated=calib != 1.0)
+        un = units(rq, calibrated=is_cal(rk))
         fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04)
         for j, q in enumerate(QUANTITIES):
             t, y = decimate_for_plot(mo[q], rk.fs)
@@ -308,7 +330,7 @@ with tab_data:
         m[0].metric(f"PGA ({un['acceleration']})", f"{pk['acceleration']:.4g}")
         m[1].metric(f"PGV ({un['velocity']})", f"{pk['velocity']:.4g}")
         m[2].metric(f"PGD ({un['displacement']})", f"{pk['displacement']:.4g}")
-        if calib != 1.0:
+        if is_cal(rk):
             G = 9.80665
             st.markdown(f"**PGA ≈ {sci(pk['acceleration'] * 100)} cm/s² (gal) ≈ {sci(pk['acceleration'] / G)} g**")
         # ---- table: every component + horizontal combinations
@@ -318,7 +340,7 @@ with tab_data:
         hz = horiz_cached(mall["N"], mall["E"], mkey)
         peaks = {COMP_NAMES[c]: {q: float(np.max(np.abs(mall[c][q]))) for q in QUANTITIES} for c in "NEZ"}
         peaks.update({d: v for d, v in hz.items() if not d.startswith("_")})
-        cal = calib != 1.0
+        cal = is_cal(rk)
         rows, raw = [], []
         for name, v in peaks.items():
             r_ = {"Component / combination": name, f"PGA ({un['acceleration']})": sci(v["acceleration"], 4)}
@@ -345,7 +367,7 @@ with tab_data:
                            file_name=f"peaks_{rk.station}_{rk.prefix}_{str(rk.starttime).replace(':', '')}.csv")
         st.caption(f"Recorded quantity: {rq}. The others are derived (integration with a {f_hp:g} Hz high-pass "
                    "after each step, or differentiation)."
-                   + ("" if calib != 1.0 else " Set the calibration in the sidebar to get physical units."))
+                   + ("" if is_cal(rk) else " Set the calibration in the sidebar to get physical units."))
 
 # ------------------------------------------------------------------ 2. ground motion
 with tab_gm:
@@ -370,7 +392,7 @@ with tab_gm:
         asi_rng = c4.slider("ASI period range (s)", 0.02, 2.0, (0.1, 0.5), key="gm_asi")
         do_rot = st.checkbox("Compute GMRotD50 and GMRotI50 spectra (about 10–15 s on a 15-min, 200-Hz record; "
                              "cached afterwards)", True, key="gm_rot")
-    cal_g = calib != 1.0
+    cal_g = is_cal(rg)
     if not cal_g:
         st.warning("No calibration set: values are in counts. Thresholds in g and cm/s², Arias intensity and the "
                    "g / gal conversions only make sense after calibration (sidebar).")
@@ -980,6 +1002,9 @@ with tab_hv:
 with tab_about:
     st.markdown(f"""
 **Seismo Analytic {__version__}** computes horizontal-to-vertical spectral ratios from 3-component records.
+
+**Input**: MiniSEED, SAC, GCF, GSE2, K-NET, SEISAN and the other ObsPy formats (in counts: divided by the calibration
+factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotated to north and east); TSPAIR; text.
 
 **Method (default settings)**
 - Spectra: 5 % Tukey taper, FFT, Konno & Ohmachi (1998) smoothing with b = 20, applied from the FFT bins

@@ -38,9 +38,13 @@ python -m pytest -q                 # HVSR, ground-motion and app smoke tests
 streamlit run app.py                # opens http://localhost:8501 in the browser
 ```
 
-In the app: upload the E, N and Z files of one or more recordings (MiniSEED, SAC, IRIS TSPAIR, or a text file
-with E N Z columns), or use the synthetic demo. Several recordings can be uploaded at once; files are grouped
-into 3-component records by station, instrument and start time.
+In the app: upload the E, N and Z files of one or more recordings, or use the synthetic demo. Readable formats:
+MiniSEED, SAC, GCF (Güralp), GSE2, K-NET, SEISAN, Kinemetrics EVT and the other formats ObsPy reads; SESAME ASCII
+(SAF, e.g. from Geopsy or Tromino); PEER strong-motion files (.AT2, three files per record, converted from g to m/s²
+and rotated to north/east from any pair of perpendicular azimuths); IRIS TSPAIR; plain text with E N Z columns.
+Counts-based files use the calibration factor in the sidebar; PEER and SAF files with physical units do not.
+Several recordings can be uploaded at once; files are grouped into 3-component records by station, instrument and
+start time.
 
 ## Check against the z05 notebook
 

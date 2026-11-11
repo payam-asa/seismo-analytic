@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Input: SESAME ASCII (SAF) and PEER .AT2 readers (g → m/s², azimuth rotation to N/E, DWN flipped); records in
+  physical units bypass the counts calibration. Upload label lists all formats (GCF, GSE2, K-NET, … via ObsPy).
 - HVSR: horizontal combinations named after Albarello & Lunedei (2013): maximum horizontal value max(E, N) added;
   quadratic mean (= squared average) and vector summation (= total horizontal energy) labelled with both names.
 - HVSR: RotDpp with adjustable azimuthal interval and percentile (50 = RotD50, 100 = RotD100); "rotd50" kept as alias.
