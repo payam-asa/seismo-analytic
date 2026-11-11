@@ -7,7 +7,7 @@ criteria. A Python package (`seismoanalytic/`) holds the science; `app.py` is a 
 The web app has five tabs: Data (waveforms, Fourier spectra with five smoothing methods, acceleration /
 velocity / displacement with PGA, PGV, PGD and GMRotD50/I50), Ground motion (response spectra, GMRotD50/I50
 spectra, Arias / Husid plot, durations, CAV, spectrum intensities), Fourier spectra, HVSR (MHVSR and EHVSR,
-SESAME, Cox et al. 2020 rejection) and About and methods. Inversion and Vs30 are planned.
+SESAME, Cox et al. 2020 rejection, RotD50 / single-azimuth horizontals, azimuthal HVSR) and About and methods. Inversion and Vs30 are planned.
 
 ## Install and run
 
@@ -58,7 +58,7 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
 | `io.py` | MiniSEED/SAC (ObsPy), TSPAIR, text readers; grouping into 3-component records | Combined §2 |
 | `processing.py` | Calibration, detrend, zero-phase bandpass, Hampel despike, instrument-aware band | Combined §3 |
 | `spectra.py` | Konno–Ohmachi weights from FFT bins to a log grid; smoothed spectra | z05 §1 |
-| `hvsr.py` | `HVSRConfig`; MHVSR windows with anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME | z05 §0, §1, §3 |
+| `hvsr.py` | `HVSRConfig`; MHVSR windows with anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME; RotD50 / azimuth horizontals; azimuthal HVSR | z05 §0, §1, §3; new |
 | `picking.py` | Automatic P (STA/LTA + AIC on Z) and S (AIC on the horizontals) picks; theoretical first P and S from a catalogue event (USGS) with iasp91 | new |
 | `synthetic.py` | Noise with a known resonance, for tests and the demo | new |
 

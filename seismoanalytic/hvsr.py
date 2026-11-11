@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import detrend, find_peaks
 
-from .spectra import log_grid, smoothed_spectra
+from .spectra import log_grid, rotated_smoothed, smoothed_spectra
 
 
 @dataclass
@@ -22,8 +22,10 @@ class HVSRConfig:
     f_max: float = 25.0
     n_freq: int = 250
     ko_b: float = 20.0                    # Konno-Ohmachi bandwidth (Ornthammarath et al. 2023)
-    h_combine: str = "geometric"          # "geometric" sqrt(E*N), "quadratic" sqrt((E²+N²)/2), "total" sqrt(E²+N²)
+    h_combine: str = "geometric"          # one of H_COMBINE (below)
     h_use: str | None = None              # None = combine E and N; "E" or "N" = that component only
+    azimuth_deg: float = 0.0              # h_combine "azimuth": direction clockwise from north (0 = N-S, 90 = E-W)
+    rot_step_deg: float = 5.0             # h_combine "rotd50": azimuth step for the median over 0-180 deg
     taper: float = 0.05                   # Tukey taper fraction
     # peaks and statistics
     peak_fmin: float = 0.1
@@ -58,19 +60,49 @@ class HVSRConfig:
 
 
 # ---------------------------------------------------------------- basic H/V
+H_COMBINE = {
+    "geometric": "Geometric mean √(E·N)",
+    "quadratic": "Quadratic mean √((E²+N²)/2)",
+    "total": "Total horizontal √(E²+N²)",
+    "arithmetic": "Arithmetic mean (E+N)/2",
+    "rotd50": "RotD50: median over azimuths 0–180°",
+    "azimuth": "Single azimuth",
+}
+
+
 def combine_h(e, n, mode: str = "geometric"):
+    """Combine the E and N amplitude spectra. rotd50 and azimuth need the rotated time series instead:
+    see spectra_for_hv()."""
     if mode == "geometric":
         return np.sqrt(e * n)
     if mode == "quadratic":
         return np.sqrt((e ** 2 + n ** 2) / 2.0)
     if mode == "total":
         return np.sqrt(e ** 2 + n ** 2)
+    if mode == "arithmetic":
+        return (e + n) / 2.0
     raise ValueError(mode)
+
+
+def spectra_for_hv(seg: dict, dt: float, cfg: HVSRConfig) -> dict:
+    """Smoothed spectra of E, N, Z, plus 'H' when the horizontal comes from rotated time series
+    (rotd50: median over azimuths 0 to 180 deg in cfg.rot_step_deg steps; azimuth: one direction)."""
+    spec = smoothed_spectra(seg, dt, cfg.grid, cfg.ko_b, cfg.taper)
+    if cfg.h_use is None and cfg.h_combine in ("rotd50", "azimuth"):
+        az = [cfg.azimuth_deg] if cfg.h_combine == "azimuth" else np.arange(0.0, 180.0, cfg.rot_step_deg)
+        R = rotated_smoothed(seg["E"], seg["N"], dt, cfg.grid, az, cfg.ko_b, cfg.taper)
+        spec["H"] = R[0] if cfg.h_combine == "azimuth" else np.median(R, axis=0)
+    return spec
 
 
 def hv_of(spec: dict, cfg: HVSRConfig) -> np.ndarray:
     with np.errstate(divide="ignore", invalid="ignore"):
-        h = combine_h(spec["E"], spec["N"], cfg.h_combine) if cfg.h_use is None else spec[cfg.h_use]
+        if cfg.h_use is not None:
+            h = spec[cfg.h_use]
+        elif "H" in spec:
+            h = spec["H"]
+        else:
+            h = combine_h(spec["E"], spec["N"], cfg.h_combine)
         return h / spec["Z"]
 
 
@@ -190,19 +222,19 @@ def sesame_check(hv, hv_lo, hv_hi, curves, win_len, n_win, cfg: HVSRConfig, f0=N
 
 
 # ---------------------------------------------------------------- curves from records
-def noise_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
-    """MHVSR: H/V curves of all transient-free windows between samples a and b.
-    Returns (curves, n_rejected_by_anti_trigger)."""
-    g = cfg.grid
+def _quiet_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
+    """Start samples of the noise windows between samples a and b that pass the anti-trigger
+    (no 1-s burst louder than cfg.transient_max x the window's median 1-s RMS on any component).
+    Returns (starts, window length in samples, n_rejected)."""
     n_win = int(round(cfg.noise_win_s * fs))
     step = max(1, int(round(n_win * (1 - cfg.noise_overlap))))
     blk = max(int(fs), 1)
-    curves, n_rej = [], 0
+    comps = "ENZ" if cfg.h_use is None else cfg.comps
+    starts, n_rej = [], 0
     for s in range(a, b - n_win + 1, step):
-        seg = {c: data[c][s:s + n_win] for c in "ENZ"}
         loud = False
-        for c in cfg.comps:                  # anti-trigger: a 1-s burst much louder than the window's typical level
-            x = detrend(seg[c])
+        for c in comps:
+            x = detrend(data[c][s:s + n_win])
             r = np.sqrt((x[:len(x) // blk * blk].reshape(-1, blk) ** 2).mean(axis=1))
             med = np.median(r)
             if med <= 0 or r.max() > cfg.transient_max * med:
@@ -210,8 +242,27 @@ def noise_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
                 break
         if loud:
             n_rej += 1
-            continue
-        hv = hv_of(smoothed_spectra(seg, 1.0 / fs, g, cfg.ko_b, cfg.taper), cfg)
+        else:
+            starts.append(s)
+    return starts, n_win, n_rej
+
+
+def _record_range(data: dict, fs: float, cfg: HVSRConfig, t0, t1):
+    n, edge = len(data["Z"]), int(cfg.edge_s * fs)
+    a = edge if t0 is None else max(edge, int(t0 * fs))
+    b = n - edge if t1 is None else min(n - edge, int(t1 * fs))
+    return a, b
+
+
+def noise_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
+    """MHVSR: H/V curves of all transient-free windows between samples a and b.
+    Returns (curves, n_rejected_by_anti_trigger)."""
+    g = cfg.grid
+    starts, n_win, n_rej = _quiet_windows(data, fs, a, b, cfg)
+    curves = []
+    for s in starts:
+        seg = {c: data[c][s:s + n_win] for c in "ENZ"}
+        hv = hv_of(spectra_for_hv(seg, 1.0 / fs, cfg), cfg)
         hv[g < cfg.noise_min_cycles / cfg.noise_win_s] = np.nan
         curves.append(hv)
     return curves, n_rej
@@ -219,12 +270,69 @@ def noise_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
 
 def mhvsr_curves(data: dict, fs: float, cfg: HVSRConfig, t0: float | None = None, t1: float | None = None):
     """Noise windows over [t0, t1] s of a record (default: whole record minus the edges)."""
-    n, edge = len(data["Z"]), int(cfg.edge_s * fs)
-    a = edge if t0 is None else max(edge, int(t0 * fs))
-    b = n - edge if t1 is None else min(n - edge, int(t1 * fs))
+    a, b = _record_range(data, fs, cfg, t0, t1)
     if b - a < cfg.noise_win_s * fs:
         return [], 0
     return noise_windows(data, fs, a, b, cfg)
+
+
+# ---------------------------------------------------------------- azimuthal HVSR
+def mhvsr_azimuthal(data: dict, fs: float, cfg: HVSRConfig, step_deg: float = 10.0,
+                    t0: float | None = None, t1: float | None = None):
+    """Ambient-noise H/V in every horizontal direction: the horizontals are rotated to azimuths 0, step, ...
+    < 180 deg (clockwise from north) in each transient-free window. Returns (azimuths, curves, n_rejected) with
+    curves of shape (n_windows, n_azimuths, n_freq); frequencies below the window's 10-cycle limit are NaN."""
+    az = np.arange(0.0, 180.0, step_deg)
+    g = cfg.grid
+    a, b = _record_range(data, fs, cfg, t0, t1)
+    if b - a < cfg.noise_win_s * fs:
+        return az, np.empty((0, len(az), len(g))), 0
+    starts, n_win, n_rej = _quiet_windows(data, fs, a, b, cfg)
+    out = np.empty((len(starts), len(az), len(g)))
+    low = g < cfg.noise_min_cycles / cfg.noise_win_s
+    for k, s in enumerate(starts):
+        seg = {c: data[c][s:s + n_win] for c in "ENZ"}
+        z = smoothed_spectra({"Z": seg["Z"]}, 1.0 / fs, g, cfg.ko_b, cfg.taper)["Z"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            hv = rotated_smoothed(seg["E"], seg["N"], 1.0 / fs, g, az, cfg.ko_b, cfg.taper) / z[None, :]
+        hv[:, low] = np.nan
+        out[k] = hv
+    return az, out, n_rej
+
+
+def azimuthal_stats(azimuths, curves, cfg: HVSRConfig) -> dict:
+    """Per azimuth: Cox et al. (2020) rejection, lognormal mean curve, f0 / A0 of the mean curve and lognormal
+    statistics of the per-window f0. 'f0_all' pools the per-window f0 of every azimuth (each azimuth weighted
+    equally), the azimuth-independent site frequency. curves: (n_windows, n_azimuths, n_freq)."""
+    g = cfg.grid
+    na = len(azimuths)
+    hv = np.full((na, len(g)), np.nan)
+    rows, pooled = [], []
+    for j in range(na):
+        cj = curves[:, j, :]
+        keep = fdwra(cj, cfg) if len(cj) else np.zeros(0, bool)
+        m, _, _, _, _ = log_stats(cj[keep], min(cfg.min_curves, max(int(keep.sum()), 1))) if keep.any() else (
+            np.full(len(g), np.nan),) * 5
+        hv[j] = m
+        pk = peak_summary(m, cfg) if np.isfinite(m).any() else dict(f0_Hz=np.nan, A0=np.nan)
+        f0 = pk["f0_Hz"]
+        fn = np.array([])
+        if np.isfinite(f0):
+            fn = np.array([pick_f0(c, cfg, f0 / 2, 2 * f0, interior=True)[0] for c in cj[keep]])
+            fn = fn[np.isfinite(fn)]
+            pooled.append(np.log(fn))
+        rows.append(dict(azimuth_deg=float(azimuths[j]), f0_Hz=f0, A0=pk["A0"], n_kept=int(keep.sum()),
+                         f0_lnmean_Hz=float(np.exp(np.log(fn).mean())) if len(fn) else np.nan,
+                         f0_sigma_ln=float(np.log(fn).std(ddof=1)) if len(fn) > 1 else np.nan))
+    allf = np.concatenate(pooled) if pooled else np.array([])
+    w = np.concatenate([np.full(len(p), 1.0 / len(p)) for p in pooled]) if pooled else np.array([])
+    if len(allf) > 1:
+        mu = float(np.sum(w * allf) / w.sum())
+        sd = float(np.sqrt(np.sum(w * (allf - mu) ** 2) / w.sum()))
+        f0_all = dict(f0_lnmean_Hz=float(np.exp(mu)), f0_sigma_ln=sd, T0_lnmean_s=float(np.exp(-mu)))
+    else:
+        f0_all = dict(f0_lnmean_Hz=np.nan, f0_sigma_ln=np.nan, T0_lnmean_s=np.nan)
+    return dict(freqs=g, azimuths=np.asarray(azimuths, float), hv=hv, table=rows, f0_all=f0_all)
 
 
 def ehvsr_curves(data: dict, fs: float, tp: float, ts: float, cfg: HVSRConfig):
@@ -246,7 +354,7 @@ def ehvsr_curves(data: dict, fs: float, tp: float, ts: float, cfg: HVSRConfig):
         if T < cfg.s_min_s:
             info[f"{w}_note"] = f"window only {T:.0f} s"
             continue
-        spec = smoothed_spectra({c: data[c][s0:s1] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper)
+        spec = spectra_for_hv({c: data[c][s0:s1] for c in "ENZ"}, 1.0 / fs, cfg)
         with np.errstate(divide="ignore", invalid="ignore"):
             snr = np.min([spec[c] / nspec[c] for c in cfg.comps], axis=0)
         valid = (snr >= cfg.snr_min) & (g >= cfg.eq_min_cycles / T) & (g >= 3.0 / ((n1 - n0) / fs))
@@ -282,6 +390,12 @@ def site_stats(curves, win_len: float, cfg: HVSRConfig):
                    T0_s=1 / pk["f0_Hz"] if np.isfinite(pk["f0_Hz"]) else np.nan,
                    f0_curves_lnmean_Hz=np.exp(np.log(fn).mean()) if len(fn) else np.nan,
                    f0_curves_sigma_ln=np.log(fn).std(ddof=1) if len(fn) > 1 else np.nan,
+                   # same per-curve f0 values as period, and with a normal distribution (SESAME 2004 uses normal)
+                   T0_curves_lnmean_s=np.exp(-np.log(fn).mean()) if len(fn) else np.nan,
+                   f0_curves_mean_Hz=fn.mean() if len(fn) else np.nan,
+                   f0_curves_std_Hz=fn.std(ddof=1) if len(fn) > 1 else np.nan,
+                   T0_curves_mean_s=(1 / fn).mean() if len(fn) else np.nan,
+                   T0_curves_std_s=(1 / fn).std(ddof=1) if len(fn) > 1 else np.nan,
                    sesame_reliable=f"{n_rel}/3", sesame_clear=f"{n_clear}/6",
                    reliable=n_rel == 3, clear_peak=n_clear >= 5)
     detail = dict(freqs=cfg.grid, curves=curves, keep=keep, hv=hv, lo=lo, hi=hi, sigma_ln=sd, n=n,

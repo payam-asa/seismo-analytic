@@ -12,7 +12,8 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from seismoanalytic import __version__
-from seismoanalytic.hvsr import HVSRConfig, depth_from_f0, ehvsr_curves, mhvsr_curves, site_stats
+from seismoanalytic.hvsr import (H_COMBINE, HVSRConfig, azimuthal_stats, depth_from_f0, ehvsr_curves,
+                                 mhvsr_azimuthal, mhvsr_curves, site_stats)
 from seismoanalytic.intensity import (G as G_ACC, arias_buildup, asi, default_periods, horizontal_spectra,
                                       housner_si, response_spectra, time_domain_ims)
 from seismoanalytic.io import read_any
@@ -43,6 +44,17 @@ def load_demo(f0: float, a0: float, minutes: int):
 @st.cache_data(show_spinner="Processing…")
 def processed(_rec, key, calib, do_detrend, band, despike):
     return process(_rec.data, _rec.fs, calib, do_detrend, band, despike=despike)
+
+
+@st.cache_data(show_spinner="Azimuthal H/V: rotating the horizontals in every window…")
+def azimuthal_cached(_datas, fss, _cfg, step, key):
+    az, curves = None, []
+    for d, fs in zip(_datas, fss):
+        az, c, _ = mhvsr_azimuthal(d, fs, _cfg, step)
+        if len(c):
+            curves.append(c)
+    allc = np.concatenate(curves) if curves else np.empty((0, len(az), len(_cfg.grid)))
+    return az, azimuthal_stats(az, allc, _cfg)
 
 
 @st.cache_data(show_spinner="Picking P and S…")
@@ -574,7 +586,11 @@ with tab_hv:
     mode = st.radio("Method", ["Ambient noise (MHVSR)", "Earthquake (EHVSR)"], horizontal=True, key="mode")
     with st.expander("Settings", expanded=False):
         c1, c2, c3, c4 = st.columns(4)
-        hcomb = c1.selectbox("Horizontal combination", ["geometric", "quadratic", "total"])
+        hcomb = c1.selectbox("Horizontal combination", list(H_COMBINE), format_func=H_COMBINE.get, key="hcomb",
+                             help="RotD50 and single azimuth rotate the two horizontal time series before the FFT. "
+                                  "Azimuth is clockwise from north: 0° = N-S, 90° = E-W.")
+        h_az = c1.number_input("Azimuth (°, clockwise from N)", 0.0, 179.0, 0.0, step=5.0, key="h_az",
+                               disabled=hcomb != "azimuth")
         ko_b = c2.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0, key="hb")
         fmin = c3.number_input("f min (Hz)", 0.01, 5.0, 0.05)
         fmax = c4.number_input("f max (Hz)", 1.0, 100.0, 25.0)
@@ -593,8 +609,10 @@ with tab_hv:
             s_len = c1.number_input("S window length (s)", 10.0, 300.0, 60.0)
             snr = c2.number_input("Min spectral SNR", 1.0, 20.0, 5.0)
             p_pad = c3.number_input("Pre-P noise ends before P (s)", 0.0, 30.0, 5.0)
-    cfg = HVSRConfig(h_combine=hcomb, ko_b=ko_b, f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
+    cfg = HVSRConfig(h_combine=hcomb, azimuth_deg=h_az, ko_b=ko_b,
+                     f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
                      peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur))
+    h_txt = f"azimuth {h_az:g}°" if hcomb == "azimuth" else hcomb
     if mode.startswith("Ambient"):
         cfg.noise_win_s, cfg.noise_overlap, cfg.transient_max = win, ovl, trans
     else:
@@ -761,6 +779,13 @@ with tab_hv:
         st.caption(f"Curves: {s['n_kept']} kept of {s['n_curves']}. "
                    + (f"Secondary peak {s['f_sec_Hz']:.3f} Hz. " if np.isfinite(s["f_sec_Hz"]) else "")
                    + (f"Lowest clear peak {s['f_low_Hz']:.3f} Hz." if np.isfinite(s["f_low_Hz"]) else ""))
+        if s["n_f0_curves"] > 1:
+            st.markdown(
+                f"**f0 of the individual curves** ({s['n_f0_curves']} curves): "
+                f"lognormal {s['f0_curves_lnmean_Hz']:.3f} Hz, σ_ln {s['f0_curves_sigma_ln']:.3f} "
+                f"(T0 {s['T0_curves_lnmean_s']:.3f} s, same σ_ln) · "
+                f"normal {s['f0_curves_mean_Hz']:.3f} ± {s['f0_curves_std_Hz']:.3f} Hz "
+                f"(T0 {s['T0_curves_mean_s']:.3f} ± {s['T0_curves_std_s']:.3f} s)")
 
         c1, c2 = st.columns(2)
         c1.markdown("**Reliability (3 of 3 required)**")
@@ -788,17 +813,76 @@ with tab_hv:
 
         nf = lambda v, k=3: round(float(v), k) if v is not None and np.isfinite(v) else None  # noqa: E731
         stations = sorted({f"{records[i].station} {records[i].prefix}".strip() for i in use})
-        summary_rows[f"{name} | {', '.join(stations)} | {len(use)} rec | {cfg.h_combine}, b={cfg.ko_b:g}"] = {
+        summary_rows[f"{name} | {', '.join(stations)} | {len(use)} rec | {h_txt}, b={cfg.ko_b:g}"] = {
             "method": name, "station": ", ".join(stations), "records": len(use),
             "curves kept / total": f"{s['n_kept']} / {s['n_curves']}", "window (s)": nf(lw, 1),
             "f0 (Hz)": nf(s["f0_Hz"]), "T0 (s)": nf(s["T0_s"], 2), "A0": nf(s["A0"], 2),
             "f0 per curve, lognormal mean (Hz)": nf(s["f0_curves_lnmean_Hz"]),
-            "σ_ln f0": nf(s["f0_curves_sigma_ln"]), "secondary peak (Hz)": nf(s["f_sec_Hz"]),
+            "σ_ln f0": nf(s["f0_curves_sigma_ln"]), "T0 per curve, lognormal mean (s)": nf(s["T0_curves_lnmean_s"]),
+            "f0 per curve, normal mean ± std (Hz)": (f"{s['f0_curves_mean_Hz']:.3f} ± {s['f0_curves_std_Hz']:.3f}"
+                                                    if np.isfinite(s["f0_curves_std_Hz"]) else None),
+            "secondary peak (Hz)": nf(s["f_sec_Hz"]),
             "lowest clear peak (Hz)": nf(s["f_low_Hz"]),
             "SESAME reliable": "n/a" if single else s["sesame_reliable"],
             "SESAME clear peak": "n/a" if single else s["sesame_clear"],
-            "settings": f"H {cfg.h_combine}, KO b {cfg.ko_b:g}, {cfg.f_min:g}-{cfg.f_max:g} Hz",
+            "settings": f"H {h_txt}, KO b {cfg.ko_b:g}, {cfg.f_min:g}-{cfg.f_max:g} Hz",
         }
+
+    # ---- azimuthal HVSR (ambient noise): H/V in every horizontal direction
+    if mode.startswith("Ambient") and results.get("MHVSR", (None,))[0] is not None:
+        st.divider()
+        st.subheader("Azimuthal variability (MHVSR)")
+        c1, c2 = st.columns([1, 3])
+        az_step = c1.selectbox("Azimuth step (°)", [5, 10, 15, 30], index=1, key="az_step")
+        run_az = c2.checkbox("Compute H/V for every direction 0–180° (takes a few seconds per record)", False,
+                             key="az_run")
+        if run_az:
+            az_key = (tuple(labels[i] for i in use), repr(cfg), calib, do_detrend, band, despike, az_step)
+            az, az_st = azimuthal_cached(tuple(proc[i] for i in use), tuple(records[i].fs for i in use), cfg,
+                                         float(az_step), az_key)
+            fig = go.Figure(go.Heatmap(x=az_st["freqs"], y=az, z=az_st["hv"], colorscale="Viridis",
+                                       colorbar=dict(title="H/V"), zsmooth="best",
+                                       hovertemplate="f %{x:.3f} Hz<br>azimuth %{y}°<br>H/V %{z:.2f}<extra></extra>"))
+            tb = pd.DataFrame(az_st["table"])
+            ok = tb["f0_Hz"].notna()
+            fig.add_trace(go.Scatter(x=tb.loc[ok, "f0_Hz"], y=tb.loc[ok, "azimuth_deg"], mode="markers",
+                                     marker=dict(color="white", size=7, line=dict(color="black", width=1)),
+                                     name="f0 of the mean curve"))
+            fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"),
+                              yaxis=dict(title="Azimuth (° clockwise from N)", dtick=30),
+                              height=430, margin=dict(l=50, r=10, t=10, b=40), legend=dict(x=0.01, y=1.08,
+                                                                                       orientation="h"))
+            st.plotly_chart(fig, width="stretch")
+            fa = az_st["f0_all"]
+            m = st.columns(4)
+            m[0].metric("f0, all azimuths (Hz)", f"{fa['f0_lnmean_Hz']:.3f}" if np.isfinite(fa["f0_lnmean_Hz"])
+                        else "no clear peak")
+            m[1].metric("σ_ln f0", f"{fa['f0_sigma_ln']:.3f}" if np.isfinite(fa["f0_sigma_ln"]) else "–")
+            m[2].metric("T0 (s)", f"{fa['T0_lnmean_s']:.3f}" if np.isfinite(fa["T0_lnmean_s"]) else "–")
+            a0s = tb["A0"].dropna()
+            m[3].metric("A0 max / min over azimuth", f"{a0s.max() / a0s.min():.2f}" if len(a0s) > 1 else "–")
+            show = tb.copy()
+            for col in ("f0_Hz", "f0_lnmean_Hz", "f0_sigma_ln"):
+                show[col] = show[col].map(lambda v: f"{v:.3f}" if np.isfinite(v) else "–")
+            show["A0"] = show["A0"].map(lambda v: f"{v:.2f}" if np.isfinite(v) else "–")
+            st.dataframe(show.rename(columns={"azimuth_deg": "azimuth (°)", "f0_Hz": "f0 of mean curve (Hz)",
+                                              "n_kept": "windows kept", "f0_lnmean_Hz": "f0 per window, lognormal (Hz)",
+                                              "f0_sigma_ln": "σ_ln f0"}), hide_index=True, width="stretch")
+            st.caption("Each window's horizontals are rotated to every azimuth (h = N·cos θ + E·sin θ, clockwise from "
+                       "north; 0° = N-S, 90° = E-W, 180° = 0°). Per azimuth: Cox et al. (2020) rejection, lognormal "
+                       "mean curve, f0 and A0. 'All azimuths' pools the per-window f0 of every azimuth with equal "
+                       "weight per azimuth. A strong change of A0 or f0 with azimuth points to 2D/3D site effects "
+                       "or a directional noise source.")
+            hv_df = pd.DataFrame(az_st["hv"].T, columns=[f"az_{a:g}" for a in az])
+            hv_df.insert(0, "freq_Hz", az_st["freqs"])
+            meta_az = (f"# azimuthal MHVSR; seismoanalytic {__version__}; records: {'; '.join(labels[i] for i in use)}; "
+                       f"KO b {cfg.ko_b:g}; window {cfg.noise_win_s:g} s; step {az_step} deg; "
+                       f"f0 all azimuths {fa['f0_lnmean_Hz']:.4g} Hz, sigma_ln {fa['f0_sigma_ln']:.4g}\n")
+            c1, c2 = st.columns(2)
+            c1.download_button("Download f0 per azimuth (CSV)", meta_az + tb.to_csv(index=False),
+                               file_name="azimuthal_f0.csv")
+            c2.download_button("Download H/V curves per azimuth (CSV)", meta_az + hv_df.to_csv(index=False),
+                               file_name="azimuthal_hv_curves.csv")
 
     # ---- one table with every result computed in this session, to compare methods and settings
     if summary_rows:
@@ -823,7 +907,10 @@ with tab_about:
 **Method (default settings)**
 - Spectra: 5 % Tukey taper, FFT, Konno & Ohmachi (1998) smoothing with b = 20, applied from the FFT bins
   to a log-spaced grid of 250 frequencies (0.05–25 Hz).
-- Horizontal component: geometric mean √(E·N) (quadratic mean and total vector are options).
+- Horizontal component: geometric mean √(E·N) by default; quadratic mean, total horizontal, arithmetic mean,
+  RotD50 (median over azimuths 0–180° of the rotated horizontal, 5° steps) or a single azimuth are options.
+- Azimuthal HVSR (ambient noise): H/V of the horizontals rotated to every azimuth (clockwise from north), with
+  f0 and A0 per azimuth and f0 statistics pooled over all azimuths.
 - Ambient noise (MHVSR): 100-s windows, 50 % overlap; a window is rejected when its loudest 1-s RMS exceeds
   3 × its median 1-s RMS on any component. Frequencies below 10 cycles per window are masked.
 - Earthquakes (EHVSR): S window (60 s) and S + coda window, each masked where the spectral SNR against the
@@ -834,6 +921,7 @@ with tab_about:
   The automatic S is the clearest shear onset, usually Sg at regional distances; the theoretical S is the first
   (often weak) Sn. All picks can be edited.
 - Statistics: lognormal mean and σ_ln across curves; frequency-domain window rejection after Cox et al. (2020).
+  f0 of the individual curves is reported as lognormal (frequency and period) and as normal mean ± std.
 - Peaks: clear peaks need H/V ≥ 2 and prominence ≥ 1.25; f0 is the highest clear peak; SESAME (2004) reliability
   and clear-peak criteria are evaluated at f0.
 

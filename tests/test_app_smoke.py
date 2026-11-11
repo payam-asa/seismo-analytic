@@ -24,3 +24,22 @@ def test_app_runs_on_synthetic_demo():
     at.number_input(key="sens").set_value(3.0e9)        # calibrated run: physical units
     _run(at)
     assert any("Counts ÷ 3e+09" in c.value for c in at.sidebar.caption)
+
+
+def test_hvsr_tab_new_options_run():
+    """Horizontal combinations (RotD50, single azimuth) and azimuthal HVSR on the synthetic demo."""
+    at = testing.AppTest.from_file(APP, default_timeout=600)
+    _run(at)
+    at.sidebar.radio[0].set_value("Synthetic demo")
+    _run(at)
+    at.sidebar.slider[0].set_value(10)
+    _run(at)
+    for comb in ("rotd50", "arithmetic", "azimuth"):
+        at.selectbox(key="hcomb").set_value(comb)
+        _run(at)
+    at.number_input(key="h_az").set_value(90.0)
+    _run(at)
+    at.selectbox(key="az_step").set_value(30)
+    at.checkbox(key="az_run").set_value(True)
+    _run(at)
+    assert any("All azimuths" in c.value for c in at.caption)

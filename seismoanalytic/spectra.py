@@ -64,6 +64,24 @@ def smoothed_spectra(seg: dict, dt: float, grid: np.ndarray, b: float = 20.0, ta
     return {c: W @ (np.abs(np.fft.rfft(detrend(x) * tap))[1:nb + 1] * dt / np.sqrt(T)) for c, x in seg.items()}
 
 
+def rotated_smoothed(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, azimuths_deg, b: float = 20.0,
+                     taper: float = 0.05, window: str = "Cosine (Tukey)") -> np.ndarray:
+    """Konno-Ohmachi smoothed amplitude spectra of the horizontal motion rotated to each azimuth.
+
+    Azimuth is measured clockwise from north: h(az) = N cos(az) + E sin(az), so 0 deg = N-S and 90 deg = E-W
+    (azimuths 180 deg apart give the same amplitude). Detrend, taper and FFT are linear, so the rotated spectrum
+    is cos(az) FFT(N) + sin(az) FFT(E): one FFT per component instead of one per azimuth.
+    Same normalisation as smoothed_spectra(). Returns an array of shape (n_azimuths, len(grid))."""
+    m = len(e)
+    W, nb = ko_matrix(m, dt, grid, b)
+    tap, T = taper_window(m, window, taper), m * dt
+    FE = np.fft.rfft(detrend(np.asarray(e, float)) * tap)[1:nb + 1]
+    FN = np.fft.rfft(detrend(np.asarray(n, float)) * tap)[1:nb + 1]
+    az = np.deg2rad(np.atleast_1d(np.asarray(azimuths_deg, float)))
+    A = np.abs(np.cos(az)[:, None] * FN[None, :] + np.sin(az)[:, None] * FE[None, :]) * dt / np.sqrt(T)
+    return A @ W.T
+
+
 def fourier(x: np.ndarray, dt: float, taper: float = 0.05):
     """Raw one-sided Fourier amplitude spectrum (units x s), DC dropped."""
     x = detrend(np.asarray(x, float)) * tukey(len(x), taper)
