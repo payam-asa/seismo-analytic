@@ -750,24 +750,68 @@ with tab_hv:
         s, d = res
         f = d["freqs"]
         fig = go.Figure()
-        step = max(1, len(d["curves"]) // 200)
-        for j, cv in enumerate(d["curves"][::step]):
-            kept = d["keep"][j * step]
-            fig.add_trace(go.Scattergl(x=f, y=cv, mode="lines", hoverinfo="skip", showlegend=False,
-                                       line=dict(width=0.6, color="rgba(150,150,150,0.35)" if kept else "rgba(220,50,50,0.35)")))
-        fig.add_trace(go.Scatter(x=f, y=d["hi"], line=dict(width=0), showlegend=False, hoverinfo="skip"))
-        fig.add_trace(go.Scatter(x=f, y=d["lo"], fill="tonexty", fillcolor="rgba(31,119,180,0.25)", line=dict(width=0),
-                                 name="mean ×/÷ e^σ"))
-        fig.add_trace(go.Scatter(x=f, y=d["hv"], line=dict(color="black", width=2.5), name="lognormal mean"))
+        n_cv = len(d["curves"])
+        step = max(1, n_cv // 200)                      # draw at most ~200 curves (all are used in the statistics)
+        idx = np.arange(0, n_cv, step)
+        kept_ix = [i for i in idx if d["keep"][i]]
+        rej_ix = [i for i in idx if not d["keep"][i]]
+        # 1. mean f0 ± 1σ of the individual curves (lognormal), shaded band behind everything
+        if np.isfinite(s["f0_curves_sigma_ln"]):
+            f_lo = s["f0_curves_lnmean_Hz"] * np.exp(-s["f0_curves_sigma_ln"])
+            f_hi = s["f0_curves_lnmean_Hz"] * np.exp(s["f0_curves_sigma_ln"])
+            fig.add_vrect(x0=f_lo, x1=f_hi, fillcolor="rgba(230,80,80,0.15)", line_width=0, layer="below")
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=(
+                f"f0 of curves ±1σ: {s['f0_curves_lnmean_Hz']:.3f} Hz ({f_lo:.3f}–{f_hi:.3f})"),
+                marker=dict(symbol="square", size=12, color="rgba(230,80,80,0.35)")))
+        # 2. individual curves: accepted light grey, rejected light red
+        for j, i in enumerate(kept_ix):
+            fig.add_trace(go.Scattergl(x=f, y=d["curves"][i], mode="lines", hoverinfo="skip", legendgroup="acc",
+                                       name=f"accepted curves ({int(d['keep'].sum())})", showlegend=j == 0,
+                                       line=dict(width=0.7, color="rgba(120,120,120,0.40)")))
+        for j, i in enumerate(rej_ix):
+            fig.add_trace(go.Scattergl(x=f, y=d["curves"][i], mode="lines", hoverinfo="skip", legendgroup="rej",
+                                       name=f"rejected curves ({int((~d['keep']).sum())})", showlegend=j == 0,
+                                       line=dict(width=0.7, color="rgba(220,60,60,0.35)", dash="dot")))
+        # 3. mean ×/÷ e^σ as dashed lines
+        if np.isfinite(d["hi"]).any():
+            fig.add_trace(go.Scatter(x=f, y=d["hi"], name="mean ×/÷ e^σ (±1σ)", legendgroup="sd",
+                                     line=dict(color="black", width=1.6, dash="dash")))
+            fig.add_trace(go.Scatter(x=f, y=d["lo"], showlegend=False, legendgroup="sd",
+                                     line=dict(color="black", width=1.6, dash="dash")))
+        # 4. mean curve, bold, on top of the curves
+        fig.add_trace(go.Scatter(x=f, y=d["hv"], name="lognormal mean", line=dict(color="black", width=3.2)))
+        # 5. peaks of the individual accepted curves, and of the mean curve
+        ok = d["keep"] & np.isfinite(d["curve_f0"])
+        if ok.any():
+            fig.add_trace(go.Scatter(x=d["curve_f0"][ok], y=d["curve_A0"][ok], mode="markers",
+                                     name="peak of each accepted curve",
+                                     marker=dict(symbol="circle-open", size=7, color="#7a1f1f", line=dict(width=1.3)),
+                                     hovertemplate="%{x:.3f} Hz, H/V %{y:.2f}<extra></extra>"))
         if np.isfinite(s["f0_Hz"]):
-            fig.add_vline(x=s["f0_Hz"], line=dict(color="red", dash="dash"), annotation_text=f"f0 {s['f0_Hz']:.3f} Hz")
+            fig.add_trace(go.Scatter(x=[s["f0_Hz"]], y=[s["A0"]], mode="markers", name=(
+                f"peak of mean: f0 {s['f0_Hz']:.3f} Hz, A0 {s['A0']:.2f}"),
+                marker=dict(symbol="diamond", size=13, color="#7fd13b", line=dict(color="black", width=1.2))))
+            fig.add_vline(x=s["f0_Hz"], line=dict(color="red", dash="dash", width=1.2))
         if np.isfinite(s["f_sec_Hz"]):
-            fig.add_vline(x=s["f_sec_Hz"], line=dict(color="purple", dash="dot"), annotation_text="secondary")
+            fig.add_vline(x=s["f_sec_Hz"], line=dict(color="purple", dash="dot", width=1.2))
+            fig.add_trace(go.Scatter(x=[s["f_sec_Hz"]], y=[s["A_sec"]], mode="markers",
+                                     name=f"secondary peak {s['f_sec_Hz']:.3f} Hz",
+                                     marker=dict(symbol="triangle-up", size=11, color="purple")))
+        y_top = np.nanmax([np.nanmax(d["hv"]), np.nanmax(d["hi"]) if np.isfinite(d["hi"]).any() else 0,
+                           np.nanmax(d["curve_A0"][ok]) if ok.any() else 0])
         fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)", range=[np.log10(cfg.f_min), np.log10(cfg.f_max)]),
-                          yaxis=dict(title="H/V", rangemode="tozero"),
-                          height=480, margin=dict(l=40, r=10, t=10, b=40), legend=dict(x=0.01, y=0.99))
+                          yaxis=dict(title="H/V amplitude", range=[0, 1.1 * y_top]),
+                          height=520, margin=dict(l=50, r=10, t=10, b=40),
+                          legend=dict(x=1.01, y=1.0, xanchor="left", font=dict(size=11)))
         st.plotly_chart(fig, width="stretch")
-        st.caption("Grey = curves kept, red = rejected (Cox et al. 2020), black = lognormal mean, band = ±1σ.")
+        single_curve = int(d["keep"].sum()) < 2
+        st.caption("Grey = accepted curves, red dotted = rejected (Cox et al. 2020), bold black = lognormal mean, "
+                   "dashed = mean ×/÷ e^σ (±1σ), circles = peak of each accepted curve, green diamond = peak of the "
+                   "mean (f0, A0), red band = lognormal mean ± 1σ of the curves' f0."
+                   + (f" {len(idx)} of {n_cv} curves are drawn; all are used in the statistics."
+                      if step > 1 else "")
+                   + (" With a single curve (one earthquake) there is no spread: upload several earthquakes of this "
+                      "station to see the individual curves, ±1σ and the f0 band." if single_curve else ""))
 
         m = st.columns(5)
         m[0].metric("f0 (Hz)", f"{s['f0_Hz']:.3f}" if np.isfinite(s["f0_Hz"]) else "no clear peak")

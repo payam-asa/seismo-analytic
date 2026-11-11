@@ -398,8 +398,12 @@ def site_stats(curves, win_len: float, cfg: HVSRConfig):
                    T0_curves_std_s=(1 / fn).std(ddof=1) if len(fn) > 1 else np.nan,
                    sesame_reliable=f"{n_rel}/3", sesame_clear=f"{n_clear}/6",
                    reliable=n_rel == 3, clear_peak=n_clear >= 5)
+    # peak of every curve (kept and rejected), searched where the per-curve f0 statistics search it:
+    # within [f0/2, 2 f0] of the mean curve's f0, or over the whole peak band when the mean has no clear peak
+    lo_f, hi_f = (f0 / 2, 2 * f0) if np.isfinite(pk["f0_Hz"]) else (None, None)
+    pks = np.array([pick_f0(c, cfg, lo_f, hi_f, interior=True) for c in curves], float).reshape(-1, 2)
     detail = dict(freqs=cfg.grid, curves=curves, keep=keep, hv=hv, lo=lo, hi=hi, sigma_ln=sd, n=n,
-                  reliability=rel, clear=clear)
+                  reliability=rel, clear=clear, curve_f0=pks[:, 0], curve_A0=pks[:, 1])
     return summary, detail
 
 

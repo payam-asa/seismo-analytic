@@ -5,6 +5,8 @@
 - HVSR: new horizontal combinations: arithmetic mean, RotD50 (median over azimuths 0–180°) and single azimuth.
 - HVSR: azimuthal H/V for ambient noise: heat map of H/V against frequency and azimuth, f0 and A0 per
   azimuth, f0 statistics pooled over all azimuths, CSV downloads.
+- HVSR plots: accepted and rejected curves, bold mean on top, dashed mean ×/÷ e^σ, peak of each accepted
+  curve, peak of the mean (f0, A0), shaded band of the curves' f0 ± 1σ, secondary peak; legend beside the plot.
 - HVSR: f0 of the individual curves also reported in period (T0) and as normal mean ± standard deviation.
 - Tests for the new options (known-answer and app click-through); README install steps for Windows, macOS, Linux.
 
