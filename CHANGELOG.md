@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Tab 5: inversion of an H/V curve for a layered Vs profile and a Vs30 range (ported from the author's z03
+  notebook): Kawase et al. (2011) earthquake H/V forward model with optional sensor depth; search limits by f0 group
+  from Table 1 of Pornsopin et al. (2024), editable; random search + neighbourhood refinement; Vs30 percentiles
+  (P5/P16/median/P84/P95) and NEHRP class shares of all accepted models; plots of the fit, Vs / Vp / density
+  profiles coloured by Vs30 with the search limits, Vs30 histogram, misfit vs Vs30; CSV downloads. Input: any tab-4
+  HVSR result (EHVSR preferred), the diffuse-field curve, or an uploaded CSV.
 - New tab "5 · Diffuse field & inversion": diffuse-field H/V √((⟨P_E⟩+⟨P_N⟩)/⟨P_Z⟩) from window-averaged
   Konno–Ohmachi smoothed power spectra (Sánchez-Sesma et al. 2011), per-window spread, f0/A0, CSV, depth from
   Vs / (4 f0); placeholder for the planned Vs-profile inversion.

@@ -9,8 +9,8 @@ velocity / displacement with PGA, PGV, PGD and GMRotD50/I50), Ground motion (res
 spectra, Arias / Husid plot, durations, CAV, spectrum intensities), Fourier spectra, HVSR (MHVSR and EHVSR,
 SESAME, Cox et al. 2020 rejection, RotD50 / single-azimuth horizontals, azimuthal HVSR as heat map or 3D surface,
 spatial HVSR over several stations with Voronoi area weights), Diffuse field (diffuse-field H/V after
-Sánchez-Sesma et al. 2011) and About and methods. Inversion for the Vs profile and Vs30 are planned in the Diffuse
-field tab.
+Sánchez-Sesma et al. 2011; inversion for the Vs profile and a Vs30 range with the Kawase et al. 2011
+forward model and the search limits of Pornsopin et al. 2024) and About and methods.
 
 ## Install and run
 
@@ -67,6 +67,7 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
 | `spectra.py` | Konno–Ohmachi weights from FFT bins to a log grid; smoothed spectra | z05 §1 |
 | `hvsr.py` | `HVSRConfig`; MHVSR windows with anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME; RotD50 / azimuth horizontals; azimuthal HVSR; diffuse-field H/V | z05 §0, §1, §3; new |
 | `spatial.py` | Voronoi area weights of stations inside the (buffered) convex hull; area-weighted lognormal f0 statistics, deterministic or statistical (after Cheng et al. 2021) | new |
+| `inversion.py` | Kawase et al. (2011) earthquake H/V forward model (Thomson–Haskell S and P transfer functions, sensor depth), Table 1 limits of Pornsopin et al. (2024), random + neighbourhood search, Vs30 percentiles and NEHRP classes | z03 |
 | `picking.py` | Automatic P (STA/LTA + AIC on Z) and S (AIC on the horizontals) picks; theoretical first P and S from a catalogue event (USGS) with iasp91 | new |
 | `synthetic.py` | Noise with a known resonance, for tests and the demo | new |
 
@@ -76,6 +77,11 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
   and vertical components of microtremor. BSSA 88(1), 228–241.
 - Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
   estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
+- Kawase, H., Sánchez-Sesma, F. J. & Matsushima, S. (2011). The optimal use of horizontal-to-vertical spectral
+  ratios of earthquake motions for velocity inversions based on diffuse-field theory for plane waves. BSSA
+  101(5), 2001–2014. https://doi.org/10.1785/0120100263
+- Pornsopin, P. et al. (2024). Seismic hazard microzonation map for the central plain of Thailand. Progress in
+  Applied Science and Technology 14(1), 42–53. https://doi.org/10.60101/past.2024.251551
 - Sánchez-Sesma, F. J. et al. (2011). A theory for microtremor H/V spectral ratio: application for a layered
   medium. GJI 186(1), 221–225. https://doi.org/10.1111/j.1365-246X.2011.05064.x
 - Cheng, T., Hallal, M. M., Vantassel, J. P. & Cox, B. R. (2021). Estimating unbiased statistics for fundamental

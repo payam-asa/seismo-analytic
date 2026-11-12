@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from plotly.colors import sample_colorscale
 from plotly.subplots import make_subplots
 
 from seismoanalytic import __version__
@@ -21,6 +22,8 @@ from seismoanalytic.io import read_any
 from seismoanalytic.motion import QUANTITIES, horizontal_measures, motion, recorded_quantity, units
 from seismoanalytic.picking import _band, find_events, pick_ps
 from seismoanalytic.processing import default_band, process
+from seismoanalytic.inversion import (NEHRP, TABLE1_PORNSOPIN2024, InvConfig, envelope, forward_hv, group_for,
+                                      run_inversion, step_profile)
 from seismoanalytic.spatial import local_xy_km, spatial_f0, voronoi_raster, voronoi_weights
 from seismoanalytic.spectra import (SMOOTHERS, TAPERS, fourier, log_grid, smooth_spectrum, smoothed_spectra,
                                     taper_window, thin_loglog)
@@ -1212,8 +1215,237 @@ with tab_diff:
         vs_l = c1.number_input("Average Vs of the soil layer (m/s)", 50.0, 3000.0, 300.0, key="df_vs")
         if np.isfinite(dres["f0_Hz"]):
             c2.metric("Depth to the impedance contrast H = Vs / (4 f0)", f"{depth_from_f0(dres['f0_Hz'], vs_l):.1f} m")
-        st.info("Planned: inversion of this diffuse-field H/V for a layered Vs profile (with Vs30 and Vs to depth). "
-                "The curve and CSV above are already in the form the inversion will fit.")
+
+    # ---- inversion of an H/V curve for the Vs profile and a Vs30 range
+    st.divider()
+    st.subheader("Inversion: Vs profile and Vs30 range")
+    st.caption("Forward model: diffuse-field theory for earthquake body waves (Kawase, Sánchez-Sesma & Matsushima 2011): "
+               "H/V = √(α_HS/β_HS)·|TF_S|/|TF_P|, with the 1-D transfer functions of vertically incident S and P waves "
+               "(Thomson–Haskell, with damping). Three layers over a half-space, limits by f0 group from Table 1 of "
+               "Pornsopin et al. (2024, central plain of Thailand); Vp from Vs and Poisson's ratio. Random search, then "
+               "refinement around all acceptable models. Every model within the acceptance misfit counts, and their "
+               "Vs30 distribution is the Vs30 range. HVSR inversion is non-unique: quote the range, not the best Vs30.")
+    inv_src = {}
+    for name, (res_, _) in results.items():
+        if res_ is not None:
+            inv_src[f"Tab 4 · {name}"] = ("EHVSR" if name.startswith("EHVSR") else "MHVSR", res_[0], res_[1])
+    if dres is not None:
+        inv_src["Tab 5 · diffuse-field H/V (ambient noise)"] = ("DF", dres, dres)
+    inv_src["Upload a curve (CSV: freq_Hz, hv, and sigma_ln or std)"] = ("CSV", None, None)
+    names = list(inv_src)
+    pref = next((i for i, n in enumerate(names) if "EHVSR" in n), 0)
+    src = st.selectbox("Curve to invert", names, index=pref, key="inv_src",
+                       help="The forward model is for earthquake (S-wave) H/V, so an EHVSR curve from tab 4 "
+                            "(method Earthquake) is preferred.")
+    kind, s_, d_ = inv_src[src]
+    f_obs = hv_obs = sig_obs = None
+    if kind == "CSV":
+        up = st.file_uploader("H/V curve CSV", type=["csv", "txt"], key="inv_csv")
+        if up is not None:
+            cdf = pd.read_csv(up, comment="#", sep=None, engine="python")
+            cdf.columns = [c.lower().strip() for c in cdf.columns]
+            fcol = next(c for c in cdf.columns if c.startswith("freq"))
+            hcol = next(c for c in cdf.columns if c in ("hv", "h/v", "hv_mean", "hv_lognormal_mean", "average")
+                        or c.startswith("hv"))
+            f_obs, hv_obs = cdf[fcol].to_numpy(float), cdf[hcol].to_numpy(float)
+            if "sigma_ln" in cdf:
+                sig_obs = cdf["sigma_ln"].to_numpy(float)
+            elif "std" in cdf:
+                sig_obs = cdf["std"].to_numpy(float) / hv_obs
+            else:
+                sig_obs = np.full(len(f_obs), np.nan)
+            ok = np.isfinite(hv_obs) & (hv_obs > 0)
+            f0_obs = float(f_obs[ok][np.argmax(hv_obs[ok])])
+            lo_obs, hi_obs = hv_obs * np.exp(-np.nan_to_num(sig_obs)), hv_obs * np.exp(np.nan_to_num(sig_obs))
+    else:
+        f_obs, hv_obs, lo_obs, hi_obs = d_["freqs"], d_["hv"], d_["lo"], d_["hi"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sig_obs = 0.5 * np.log(hi_obs / lo_obs)          # = σ_ln for lognormal statistics
+        f0_obs = s_["f0_Hz"]
+        if kind == "EHVSR" and s_.get("n_kept", 0) < 3:
+            st.warning(f"Only {s_.get('n_kept', 0)} event(s): an EHVSR curve for inversion needs at least 3 events, "
+                       "otherwise the curve reflects the source more than the site.")
+    if kind in ("MHVSR", "DF"):
+        st.warning("This is an ambient-noise curve. The forward model is for earthquake body waves; noise also "
+                   "contains surface waves. Use the result for f0 (Vs/H), not for the peak amplitude."
+                   + (" The diffuse-field curve is the sum of both horizontals (×√2 compared with one component)."
+                      if kind == "DF" else ""))
+    if f_obs is not None and np.isfinite(f0_obs):
+        g_names = list(TABLE1_PORNSOPIN2024)
+        c1, c2, c3 = st.columns(3)
+        group = c1.selectbox("Search limits: f0 group (Pornsopin et al. 2024, Table 1)", g_names,
+                             index=g_names.index(group_for(f0_obs)), key="inv_group",
+                             help=f"Chosen from the curve's f0 = {f0_obs:.3f} Hz; editable below.")
+        sensor_z = c2.number_input("Sensor depth (m), 0 = surface", 0.0, 500.0, 0.0, key="inv_z",
+                                   help="Borehole sensors see up- and down-going waves: notches in H/V. Enter the "
+                                        "installation depth so the forward model is computed at that depth.")
+        n_rand = c3.select_slider("Random models (stage 1)", [5000, 10000, 20000, 40000], 20000, key="inv_nrand")
+        t1 = TABLE1_PORNSOPIN2024[group]
+        tdf = pd.DataFrame({"layer": ["1", "2", "3", "half-space"],
+                            "h_min (m)": [r[0] for r in t1["h"]] + [None], "h_max (m)": [r[1] for r in t1["h"]] + [None],
+                            "Vs_min (m/s)": [r[0] for r in t1["vs"]], "Vs_max (m/s)": [r[1] for r in t1["vs"]],
+                            "rho_min (kg/m³)": [r[0] for r in t1["rho"]], "rho_max (kg/m³)": [r[1] for r in t1["rho"]]})
+        tdf = st.data_editor(tdf, hide_index=True, disabled=["layer"], key=f"inv_table_{group}", width="stretch")
+        with st.expander("Inversion settings"):
+            c1, c2, c3, c4 = st.columns(4)
+            i_fmin = c1.number_input("Fit from (Hz)", 0.01, 10.0, max(0.2, float(np.nanmin(f_obs))), key="inv_fmin")
+            i_fmax = c2.number_input("Fit to (Hz)", 0.5, 100.0, min(20.0, float(np.nanmax(f_obs))), key="inv_fmax")
+            i_pw = c3.number_input("Weight of the peak band [f0/2, 2f0]", 1.0, 20.0, 4.0, key="inv_pw")
+            i_sf = c4.number_input("σ_ln floor", 0.01, 1.0, 0.10, key="inv_sf")
+            c1, c2, c3, c4 = st.columns(4)
+            i_ds = c1.number_input("Damping, layers", 0.0, 0.2, 0.02, format="%.3f", key="inv_ds")
+            i_dh = c2.number_input("Damping, half-space", 0.0, 0.2, 0.005, format="%.3f", key="inv_dh")
+            i_acc = c3.number_input("Accept misfit ≤", 0.1, 10.0, 1.0, key="inv_acc",
+                                    help="Misfit 1 = the model stays on average within 1σ of the observed curve. "
+                                         "Accepted: misfit ≤ max(this, 1.1 × best).")
+            i_inc = c4.checkbox("Vs must increase with depth", False, key="inv_inc")
+            i_seed = c1.number_input("Random seed", 0, 9999, 0, key="inv_seed")
+        bounds = {"h": [(float(a), float(b)) for a, b in tdf[["h_min (m)", "h_max (m)"]].to_numpy()[:3]],
+                  "vs": [(float(a), float(b)) for a, b in tdf[["Vs_min (m/s)", "Vs_max (m/s)"]].to_numpy()],
+                  "rho": [(float(a), float(b)) for a, b in tdf[["rho_min (kg/m³)", "rho_max (kg/m³)"]].to_numpy()]}
+        icfg = InvConfig(bounds=bounds, fit_fmin=i_fmin, fit_fmax=i_fmax, peak_weight=i_pw, sigma_floor=i_sf,
+                         n_random=int(n_rand), damp_soil=i_ds, damp_hs=i_dh, accept_misfit=i_acc,
+                         force_increasing_vs=i_inc, sensor_z=sensor_z, seed=int(i_seed))
+        sig_key = (src, hash(np.nan_to_num(np.asarray(hv_obs, float)).tobytes()), repr(icfg))
+        if st.button("Run inversion", type="primary", key="inv_run"):
+            bar = st.progress(0.0, text="Searching models…")
+            st.session_state["inv_res"] = (sig_key, run_inversion(
+                f_obs, hv_obs, sig_obs, f0_obs, icfg, progress=lambda x: bar.progress(x, text="Searching models…")))
+            bar.empty()
+        stored = st.session_state.get("inv_res")
+        if stored is None:
+            st.info("Set the limits and press Run inversion (about 10 s for 20 000 + 60 000 models).")
+        elif stored[0] != sig_key:
+            st.info("The curve or the settings changed: press Run inversion again.")
+        else:
+            ir = stored[1]
+            m = st.columns(5)
+            m[0].metric("Vs30 median (m/s)", f"{ir['vs30_median']:.0f}")
+            m[1].metric("Vs30 P16–P84", f"{ir['vs30_p16']:.0f}–{ir['vs30_p84']:.0f}")
+            m[2].metric("Vs30 P5–P95", f"{ir['vs30_p05']:.0f}–{ir['vs30_p95']:.0f}")
+            m[3].metric("NEHRP class (median)", ir["nehrp_median"],
+                        help="Share of accepted models per class: " + ", ".join(
+                            f"{c} {100 * v:.0f} %" for c, v in ir["nehrp_share"].items()))
+            m[4].metric("Best misfit", f"{ir['misfit_best']:.2f}",
+                        help="Misfit 1 = on average within 1σ of the observed curve.")
+            st.caption("Accepted models per NEHRP class: " + ", ".join(
+                f"**{c}** {100 * v:.0f} %" for c, v in ir["nehrp_share"].items())
+                + f" · {ir['n_accepted']:,} of {ir['n_models']:,} models accepted"
+                + f" · best model Vs30 {ir['vs30_best']:.0f} m/s (one of many equally good models).")
+            if ir["misfit_best"] > 2.0:
+                st.warning(f"Poor fit (best misfit {ir['misfit_best']:.1f}): the limits may not contain a model "
+                           "that explains this curve, or the curve is not a body-wave H/V.")
+            if abs(np.log(ir["f0_best_model_Hz"] / f0_obs)) > np.log(1.15):
+                st.warning(f"Best model f0 {ir['f0_best_model_Hz']:.2f} Hz vs observed {f0_obs:.2f} Hz: the search "
+                           "limits may be too narrow.")
+            mods, v30 = ir["models"], ir["vs30"]
+            sub = np.arange(len(v30))[:: max(1, len(v30) // 120)]
+            cmin, cmax = 100.0, 600.0
+            cols = sample_colorscale("RdYlBu", list(np.clip((v30[sub] - cmin) / (cmax - cmin), 0, 1)))
+            # H/V fit
+            okf = np.isfinite(hv_obs) & (hv_obs > 0)
+            fp = np.asarray(f_obs, float)[okf]
+            with np.errstate(over="ignore", invalid="ignore"):
+                hv_mod = forward_hv({k: v[sub] for k, v in mods.items()}, fp, icfg)
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=np.concatenate([fp, fp[::-1]]),
+                                     y=np.concatenate([np.asarray(hi_obs)[okf], np.asarray(lo_obs)[okf][::-1]]),
+                                     fill="toself", fillcolor="rgba(150,150,150,0.3)", line=dict(width=0),
+                                     name="observed ±1σ", hoverinfo="skip"))
+            for k in range(len(sub) - 1, -1, -1):
+                fig.add_trace(go.Scatter(x=fp, y=hv_mod[k], mode="lines", line=dict(color=cols[k], width=0.8),
+                                         opacity=0.6, showlegend=False, hoverinfo="skip"))
+            fig.add_trace(go.Scatter(x=fp, y=np.asarray(hv_obs)[okf], mode="lines", line=dict(color="black", width=3),
+                                     name="observed"))
+            fig.add_trace(go.Scatter(x=fp, y=hv_mod[0], mode="lines", line=dict(color="red", width=2),
+                                     name=f"best model (misfit {ir['misfit_best']:.2f})"))
+            fig.add_vrect(x0=ir["f_fit"].min(), x1=ir["f_fit"].max(), fillcolor="gold", opacity=0.07, line_width=0)
+            fig.add_vline(x=f0_obs, line=dict(color="red", dash="dash", width=1))
+            fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"), yaxis=dict(title="H/V"), height=400,
+                              margin=dict(l=50, r=10, t=30, b=40), legend=dict(x=0.01, y=1.1, orientation="h"))
+            st.markdown(f"**{src}: observed curve and the fitted curves of accepted models, coloured by Vs30** "
+                        "(shaded: fitted band; dashed: observed f0)")
+            st.plotly_chart(fig, width="stretch")
+            # Vs, Vp and density profiles
+            zmax = float(min(400.0, max(200.0, 1.3 * sum(b for _, b in bounds["h"]))))
+            fig = make_subplots(rows=1, cols=3, shared_yaxes=True, horizontal_spacing=0.04,
+                                subplot_titles=[f"Vs, limits of group {group}", "Vp", "Density"])
+            for c, (key, lab) in enumerate([("vs", "Vs (m/s)"), ("vp", "Vp (m/s)"), ("rho", "Density (kg/m³)")], 1):
+                z_e, lo_e, hi_e = envelope(bounds, key, icfg.nu_range, zmax)
+                fig.add_trace(go.Scatter(x=np.concatenate([lo_e, hi_e[::-1]]), y=np.concatenate([z_e, z_e[::-1]]),
+                                         fill="toself", fillcolor="rgba(200,200,200,0.35)", line=dict(width=0),
+                                         showlegend=False, hoverinfo="skip"), 1, c)
+                for xe in (lo_e, hi_e):
+                    fig.add_trace(go.Scatter(x=xe, y=z_e, mode="lines", line=dict(color="red", width=2),
+                                             showlegend=(c == 1 and xe is lo_e), name="search limits"), 1, c)
+                for k in range(len(sub) - 1, -1, -1):
+                    v, z = step_profile(mods["h"][sub[k]], mods[key][sub[k]], zmax)
+                    fig.add_trace(go.Scatter(x=v, y=z, mode="lines", line=dict(color=cols[k], width=1), opacity=0.6,
+                                             showlegend=False, hoverinfo="skip"), 1, c)
+                v, z = step_profile(mods["h"][0], mods[key][0], zmax)
+                fig.add_trace(go.Scatter(x=v, y=z, mode="lines", line=dict(color="black", width=3.5),
+                                         name=f"best model (Vs30 {ir['vs30_best']:.0f} m/s)", showlegend=(c == 1)),
+                              1, c)
+                fig.update_xaxes(title_text=lab, row=1, col=c)
+            fig.add_hline(y=30, line=dict(color="black", dash="dash", width=1), row=1, col=1)
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", showlegend=False, marker=dict(
+                colorscale="RdYlBu", cmin=cmin, cmax=cmax, color=[cmin], colorbar=dict(title="Vs30 (m/s)"))))
+            fig.update_yaxes(autorange=False, range=[zmax, 0], title_text="Depth (m)", row=1, col=1)
+            fig.update_yaxes(autorange=False, range=[zmax, 0])
+            fig.update_layout(height=620, margin=dict(l=50, r=10, t=40, b=40),
+                              legend=dict(x=0.01, y=-0.12, orientation="h"))
+            st.plotly_chart(fig, width="stretch")
+            # Vs30 histogram and misfit vs Vs30
+            c1, c2 = st.columns(2)
+            fig = go.Figure(go.Histogram(x=v30, nbinsx=40, marker_color="steelblue", name="accepted models"))
+            fig.add_vrect(x0=ir["vs30_p16"], x1=ir["vs30_p84"], fillcolor="orange", opacity=0.2, line_width=0,
+                          annotation_text="P16–P84", annotation_position="top left")
+            fig.add_vline(x=ir["vs30_median"], line=dict(color="orange", width=3))
+            fig.add_vline(x=ir["vs30_best"], line=dict(color="red", dash="dash", width=1.5))
+            for cl, lo_, _ in NEHRP:
+                if v30.min() < lo_ < v30.max():
+                    fig.add_vline(x=lo_, line=dict(color="gray", dash="dot", width=1),
+                                  annotation_text=f"{'EDCBA'['EDCBA'.index(cl) - 1]} | {cl}",
+                                  annotation_position="top")
+            fig.update_layout(xaxis_title="Vs30 (m/s)", yaxis_title="accepted models", height=360, showlegend=False,
+                              margin=dict(l=50, r=10, t=30, b=40))
+            c1.markdown(f"**Vs30 of the accepted models**: median {ir['vs30_median']:.0f} (orange), "
+                        f"best {ir['vs30_best']:.0f} (red dashed)")
+            c1.plotly_chart(fig, width="stretch")
+            fig = go.Figure()
+            okc = np.isfinite(ir["cloud_misfit"])
+            fig.add_trace(go.Scattergl(x=ir["cloud_vs30"][okc], y=ir["cloud_misfit"][okc], mode="markers",
+                                       marker=dict(size=3, color="rgba(150,150,150,0.35)"), name="evaluated"))
+            fig.add_trace(go.Scattergl(x=v30, y=ir["misfit"], mode="markers", marker=dict(size=4, color="steelblue"),
+                                       name="accepted"))
+            fig.update_layout(xaxis_title="Vs30 (m/s)", yaxis=dict(type="log", title="misfit"), height=360,
+                              margin=dict(l=50, r=10, t=30, b=40), legend=dict(x=0.01, y=1.1, orientation="h"))
+            c2.markdown("**Misfit against Vs30** (a flat floor = Vs30 poorly constrained)")
+            c2.plotly_chart(fig, width="stretch")
+            keep = slice(0, 5000)
+            acc_df = pd.DataFrame({**{f"h{j + 1}_m": mods["h"][keep, j] for j in range(3)},
+                                   **{f"vs{j + 1}": mods["vs"][keep, j] for j in range(4)},
+                                   **{f"vp{j + 1}": mods["vp"][keep, j] for j in range(4)},
+                                   **{f"rho{j + 1}": mods["rho"][keep, j] for j in range(4)},
+                                   "misfit": ir["misfit"][keep], "vs30": v30[keep]})
+            meta_inv = (f"# HVSR inversion (Kawase et al. 2011 forward model); seismoanalytic {__version__}; curve: {src}; "
+                        f"f0 {f0_obs:.4g} Hz; limits: Pornsopin et al. 2024 Table 1 group {group} (as edited); "
+                        f"sensor depth {sensor_z:g} m; fit {i_fmin:g}-{i_fmax:g} Hz; {ir['n_models']} models, "
+                        f"{ir['n_accepted']} accepted; Vs30 median {ir['vs30_median']:.0f}, P16-P84 "
+                        f"{ir['vs30_p16']:.0f}-{ir['vs30_p84']:.0f}, P5-P95 {ir['vs30_p05']:.0f}-{ir['vs30_p95']:.0f} m/s\n")
+            c1, c2 = st.columns(2)
+            c1.download_button("Download accepted models (CSV, best first)", meta_inv + acc_df.round(2).to_csv(index=False),
+                               file_name="inversion_accepted_models.csv")
+            summ = pd.DataFrame([{k: ir[k] for k in ("vs30_median", "vs30_p16", "vs30_p84", "vs30_p05", "vs30_p95",
+                                                     "vs30_min", "vs30_max", "vs30_best", "misfit_best", "n_accepted",
+                                                     "n_models", "nehrp_median", "f0_best_model_Hz")}
+                                 | {"curve": src, "f0_obs_Hz": f0_obs, "group": group, "sensor_depth_m": sensor_z}])
+            c2.download_button("Download Vs30 summary (CSV)", meta_inv + summ.to_csv(index=False),
+                               file_name="inversion_vs30_summary.csv")
+    elif kind == "CSV":
+        st.info("Upload a curve to invert.")
+    else:
+        st.info("This curve has no clear f0, so the search limits cannot be chosen.")
 
 # ------------------------------------------------------------------ about
 with tab_about:
@@ -1242,6 +1474,12 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
   mixture of each station's window f0).
 - Diffuse-field H/V (tab 5): √((⟨P_E⟩+⟨P_N⟩)/⟨P_Z⟩) from Konno–Ohmachi smoothed power spectra averaged over all
   windows (Sánchez-Sesma et al. 2011); equals √2 without a site effect.
+- Inversion (tab 5): 3 layers over a half-space; earthquake H/V forward model √(α_HS/β_HS)·|TF_S|/|TF_P| (Kawase
+  et al. 2011, vertically incident S and P, Thomson–Haskell with damping; optional sensor depth for borehole
+  stations); search limits by f0 group from Table 1 of Pornsopin et al. (2024), editable; Vp from Poisson's ratio
+  0.2–0.45; uniform random search plus neighbourhood refinement; misfit = weighted RMS of (ln H/V_obs − ln
+  H/V_mod)/σ_ln, peak band [f0/2, 2f0] weighted ×4; Vs30 range = percentiles over all accepted models, NEHRP
+  classes A–E by Vs30.
 - Ambient noise (MHVSR): 100-s windows, 50 % overlap; a window is rejected when its loudest 1-s RMS exceeds
   3 × its median 1-s RMS on any component. Frequencies below 10 cycles per window are masked.
 - Earthquakes (EHVSR): S window (60 s) and S + coda window, each masked where the spectral SNR against the
@@ -1270,6 +1508,12 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
 - Konno, K. & Ohmachi, T. (1998). BSSA 88(1), 228–241.
 - Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
   estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
+- Kawase, H., Sánchez-Sesma, F. J. & Matsushima, S. (2011). The optimal use of horizontal-to-vertical spectral
+  ratios of earthquake motions for velocity inversions based on diffuse-field theory for plane waves. BSSA
+  101(5), 2001–2014. https://doi.org/10.1785/0120100263
+- Pornsopin, P., Chaila, S., Promsuk, C., Kamjudpai, C., Pananont, P., Phetkongsakul, K., Rungjaeng, W. &
+  Boonchu, N. (2024). Seismic hazard microzonation map for the central plain of Thailand. Progress in Applied
+  Science and Technology 14(1), 42–53. https://doi.org/10.60101/past.2024.251551
 - Sánchez-Sesma, F. J., Rodríguez, M., Iturrarán-Viveros, U., Luzón, F., Campillo, M., Margerin, L.,
   García-Jerez, A., Suarez, M., Santoyo, M. A. & Rodríguez-Castellanos, A. (2011). A theory for microtremor H/V
   spectral ratio: application for a layered medium. GJI 186(1), 221–225.
