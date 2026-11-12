@@ -37,9 +37,12 @@ cd seismo-analytic
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt pytest
-python -m pytest -q                 # HVSR, ground-motion and app smoke tests
-streamlit run app.py                # opens http://localhost:8501 in the browser
+python -m pytest -q
+streamlit run app.py
 ```
+
+The tests cover HVSR, ground motion, inversion and an app smoke test; the app opens at http://localhost:8501.
+(Don't add `# comments` after these commands: zsh, the macOS default shell, passes them on as arguments.)
 
 In the app: upload the E, N and Z files of one or more recordings, or use the synthetic demo. Readable formats:
 MiniSEED, SAC, GCF (Güralp), GSE2, K-NET, SEISAN, Kinemetrics EVT and the other formats ObsPy reads; SESAME ASCII
