@@ -76,23 +76,27 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
 
 ## References
 
-- Konno, K. & Ohmachi, T. (1998). Ground-motion characteristics estimated from spectral ratio between horizontal
-  and vertical components of microtremor. BSSA 88(1), 228–241.
 - Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
   estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
+- Cheng, T., Hallal, M. M., Vantassel, J. P. & Cox, B. R. (2021). Estimating unbiased statistics for fundamental
+  site frequency using spatially distributed HVSR measurements and Voronoi tessellation. J. Geotech.
+  Geoenviron. Eng. 147(8), 04021068. https://doi.org/10.1061/(ASCE)GT.1943-5606.0002551
+- Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). A statistical representation and frequency-domain
+  window-rejection algorithm for single-station HVSR measurements. GJI 221(3), 2170–2183.
+  https://doi.org/10.1093/gji/ggaa119
 - Kawase, H., Sánchez-Sesma, F. J. & Matsushima, S. (2011). The optimal use of horizontal-to-vertical spectral
   ratios of earthquake motions for velocity inversions based on diffuse-field theory for plane waves. BSSA
   101(5), 2001–2014. https://doi.org/10.1785/0120100263
-- Pornsopin, P. et al. (2024). Seismic hazard microzonation map for the central plain of Thailand. Progress in
-  Applied Science and Technology 14(1), 42–53. https://doi.org/10.60101/past.2024.251551
-- Sánchez-Sesma, F. J. et al. (2011). A theory for microtremor H/V spectral ratio: application for a layered
-  medium. GJI 186(1), 221–225. https://doi.org/10.1111/j.1365-246X.2011.05064.x
-- Cheng, T., Hallal, M. M., Vantassel, J. P. & Cox, B. R. (2021). Estimating unbiased statistics for fundamental
-  site frequency using spatially distributed HVSR measurements and Voronoi tessellation. J. Geotech.
-  Geoenviron. Eng. 147(8).
+- Konno, K. & Ohmachi, T. (1998). Ground-motion characteristics estimated from spectral ratio between horizontal
+  and vertical components of microtremor. BSSA 88(1), 228–241. https://doi.org/10.1785/BSSA0880010228
+- Pornsopin, P., Chaila, S., Promsuk, C., Kamjudpai, C., Pananont, P., Phetkongsakul, K., Rungjaeng, W. &
+  Boonchu, N. (2024). Seismic hazard microzonation map for the central plain of Thailand. Progress in Applied
+  Science and Technology 14(1), 42–53. https://doi.org/10.60101/past.2024.251551
+- Sánchez-Sesma, F. J., Rodríguez, M., Iturrarán-Viveros, U., Luzón, F., Campillo, M., Margerin, L.,
+  García-Jerez, A., Suarez, M., Santoyo, M. A. & Rodríguez-Castellanos, A. (2011). A theory for microtremor H/V
+  spectral ratio: application for a layered medium. GJI 186(1), 221–225.
+  https://doi.org/10.1111/j.1365-246X.2011.05064.x
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
-- Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). A statistical representation and frequency-domain
-  window-rejection algorithm for single-station HVSR measurements. GJI 221(3), 2170–2183.
 
 ## How to cite
 

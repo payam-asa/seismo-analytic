@@ -1505,12 +1505,29 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
 - Spectrum intensities: Housner (1952) SI = ∫PSV dT over 0.1–2.5 s; ASI = ∫PSA dT over 0.1–0.5 s (Von Thun et al. 1988).
 
 **References**
-- Konno, K. & Ohmachi, T. (1998). BSSA 88(1), 228–241.
 - Albarello, D. & Lunedei, E. (2013). Combining horizontal ambient vibration components for H/V spectral ratio
   estimates. GJI 194, 936–951. https://doi.org/10.1093/gji/ggt130
+- Arias, A. (1970). In Seismic Design for Nuclear Power Plants, MIT Press, 438–483.
+- Bolt, B. A. (1973). Proc. 5th WCEE, Rome, 884–893.
+- Boore, D. M., Watson-Lamprey, J. & Abrahamson, N. A. (2006). Orientation-independent measures of ground motion.
+  BSSA 96(4A), 1502–1511. https://doi.org/10.1785/0120050209
+- Cheng, T., Hallal, M. M., Vantassel, J. P. & Cox, B. R. (2021). Estimating unbiased statistics for fundamental
+  site frequency using spatially distributed HVSR measurements and Voronoi tessellation. J. Geotech.
+  Geoenviron. Eng. 147(8), 04021068. https://doi.org/10.1061/(ASCE)GT.1943-5606.0002551
+- Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). A statistical representation and frequency-domain
+  window-rejection algorithm for single-station HVSR measurements. GJI 221(3), 2170–2183.
+  https://doi.org/10.1093/gji/ggaa119
+- EPRI (1988). A criterion for determining exceedance of the operating basis earthquake. NP-5930.
+- Housner, G. W. (1952). Spectrum intensities of strong-motion earthquakes. Proc. Symp. Earthquake and Blast Effects.
 - Kawase, H., Sánchez-Sesma, F. J. & Matsushima, S. (2011). The optimal use of horizontal-to-vertical spectral
   ratios of earthquake motions for velocity inversions based on diffuse-field theory for plane waves. BSSA
   101(5), 2001–2014. https://doi.org/10.1785/0120100263
+- Konno, K. & Ohmachi, T. (1998). Ground-motion characteristics estimated from spectral ratio between horizontal
+  and vertical components of microtremor. BSSA 88(1), 228–241. https://doi.org/10.1785/BSSA0880010228
+- Kramer, S. L. & Mitchell, R. A. (2006). Ground motion intensity measures for liquefaction hazard evaluation.
+  Earthquake Spectra 22(2), 413–438. https://doi.org/10.1193/1.2194970
+- Nigam, N. C. & Jennings, P. C. (1969). Calculation of response spectra from strong-motion earthquake records.
+  BSSA 59(2), 909–922. https://doi.org/10.1785/BSSA0590020909
 - Pornsopin, P., Chaila, S., Promsuk, C., Kamjudpai, C., Pananont, P., Phetkongsakul, K., Rungjaeng, W. &
   Boonchu, N. (2024). Seismic hazard microzonation map for the central plain of Thailand. Progress in Applied
   Science and Technology 14(1), 42–53. https://doi.org/10.60101/past.2024.251551
@@ -1518,19 +1535,9 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
   García-Jerez, A., Suarez, M., Santoyo, M. A. & Rodríguez-Castellanos, A. (2011). A theory for microtremor H/V
   spectral ratio: application for a layered medium. GJI 186(1), 221–225.
   https://doi.org/10.1111/j.1365-246X.2011.05064.x
-- Cheng, T., Hallal, M. M., Vantassel, J. P. & Cox, B. R. (2021). Estimating unbiased statistics for fundamental
-  site frequency using spatially distributed HVSR measurements and Voronoi tessellation. J. Geotech.
-  Geoenviron. Eng. 147(8).
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
-- Cox, B. R., Cheng, T., Vantassel, J. P. & Manuel, L. (2020). GJI 221(3), 2170–2183.
-- Nigam, N. C. & Jennings, P. C. (1969). BSSA 59(2), 909–922.
-- Boore, D. M., Watson-Lamprey, J. & Abrahamson, N. A. (2006). BSSA 96(4A), 1502–1511.
-- Arias, A. (1970). In Seismic Design for Nuclear Power Plants, MIT Press, 438–483.
-- Trifunac, M. D. & Brady, A. G. (1975). BSSA 65(3), 581–626.
-- Bolt, B. A. (1973). Proc. 5th WCEE, Rome, 884–893.
-- EPRI (1988). A criterion for determining exceedance of the operating basis earthquake. NP-5930.
-- Kramer, S. L. & Mitchell, R. A. (2006). Earthquake Spectra 22(2), 413–438.
-- Housner, G. W. (1952). Spectrum intensities of strong-motion earthquakes. Proc. Symp. Earthquake and Blast Effects.
+- Trifunac, M. D. & Brady, A. G. (1975). A study on the duration of strong earthquake ground motion. BSSA 65(3),
+  581–626. https://doi.org/10.1785/BSSA0650030581
 - Von Thun, J. L. et al. (1988). Earthquake ground motions for design and analysis of dams. ASCE GSP 20, 463–481.
 
 Synthetic demo data are generated, not recorded. Results depend on settings; report them with the CSV header.
