@@ -684,6 +684,10 @@ with tab_hv:
                               help="Default: smooth E and N, then combine (as Geopsy). On: combine the raw amplitude "
                                    "spectra, then smooth (as hvsrpy). For random noise the combine-first order reads "
                                    "about 7 % lower; see validation/README.md.")
+        h_pad = st.checkbox("Zero-pad the FFT of each window to a power of two ≥ 2¹⁵ (as hvsrpy)", False, key="h_pad",
+                            help="Padding interpolates the spectrum; it adds no information. It changes single-window "
+                                 "curves by ~1–2 % (mean curves < 0.3 %). Turn on with the hvsrpy order above to "
+                                 "reproduce hvsrpy (validation/README.md).")
         c1, c2, c3, c4 = st.columns(4)
         pfmin = c1.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1, key="h_pfmin")
         pfmax = c2.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0, key="h_pfmax")
@@ -708,10 +712,11 @@ with tab_hv:
                      f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
                      peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur),
                      f0_dist=f0_dist, curve_dist=curve_dist,
-                     combine_before_smoothing=h_first and hcomb not in ("rotdpp", "azimuth"))
+                     combine_before_smoothing=h_first and hcomb not in ("rotdpp", "azimuth"), fft_pad=h_pad)
     h_txt = (f"azimuth {h_az:g}°" if hcomb == "azimuth" else
              f"RotD{rot_pp:g} ({rot_step:g}° steps)" if hcomb == "rotdpp" else hcomb) + (
-             ", combined before smoothing" if cfg.combine_before_smoothing else "")
+             ", combined before smoothing" if cfg.combine_before_smoothing else "") + (
+             ", zero-padded FFT" if cfg.fft_pad else "")
     show_pw = mode.startswith("Ambient") and st.session_state.get("show_pw", True)
     if mode.startswith("Ambient"):
         cfg.noise_win_s, cfg.noise_overlap, cfg.transient_max = win, ovl, trans

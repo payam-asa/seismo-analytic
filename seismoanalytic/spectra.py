@@ -42,6 +42,13 @@ def _ko_matrix_cached(n_samples: int, dt: float, grid_key: tuple, b: float):
     return W / W.sum(axis=1, keepdims=True), nb
 
 
+def fft_length(n: int, pad: bool) -> int:
+    """FFT length for an n-sample window: n (no padding), or zero-padded to the next power of two, at least 2**15
+    (the choice of hvsrpy). Zero-padding interpolates the spectrum; it adds no information but changes which values
+    the Konno-Ohmachi window averages, so single-window curves differ by ~1-2 % (mean curves much less)."""
+    return int(max(2 ** 15, 1 << (int(n) - 1).bit_length())) if pad else int(n)
+
+
 def ko_matrix(n_samples: int, dt: float, grid: np.ndarray, b: float = 20.0):
     """Konno-Ohmachi weights from the FFT bins of an n_samples window to `grid` (rows sum to 1).
     Bins above 3 x grid max carry no weight and are dropped."""
@@ -49,7 +56,7 @@ def ko_matrix(n_samples: int, dt: float, grid: np.ndarray, b: float = 20.0):
 
 
 def smoothed_spectra(seg: dict, dt: float, grid: np.ndarray, b: float = 20.0, taper: float = 0.05,
-                     window: str = "Cosine (Tukey)", energy_correct: bool = False) -> dict:
+                     window: str = "Cosine (Tukey)", energy_correct: bool = False, pad: bool = False) -> dict:
     """Konno-Ohmachi smoothed amplitude spectra of each component on `grid`, normalised by sqrt(window length)
     so that windows of different length are comparable (used for spectral SNR).
 
@@ -57,15 +64,16 @@ def smoothed_spectra(seg: dict, dt: float, grid: np.ndarray, b: float = 20.0, ta
     energy_correct: divide by the RMS of the window, so different tapers give the same level for
     stationary noise (Hann alone would otherwise read about 0.61 of the boxcar level)."""
     n = len(next(iter(seg.values())))
-    W, nb = ko_matrix(n, dt, grid, b)
+    nf = fft_length(n, pad)
+    W, nb = ko_matrix(nf, dt, grid, b)
     tap, T = taper_window(n, window, taper), n * dt
     if energy_correct:
         tap = tap / np.sqrt(np.mean(tap ** 2))
-    return {c: W @ (np.abs(np.fft.rfft(detrend(x) * tap))[1:nb + 1] * dt / np.sqrt(T)) for c, x in seg.items()}
+    return {c: W @ (np.abs(np.fft.rfft(detrend(x) * tap, nf))[1:nb + 1] * dt / np.sqrt(T)) for c, x in seg.items()}
 
 
 def rotated_smoothed(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, azimuths_deg, b: float = 20.0,
-                     taper: float = 0.05, window: str = "Cosine (Tukey)") -> np.ndarray:
+                     taper: float = 0.05, window: str = "Cosine (Tukey)", pad: bool = False) -> np.ndarray:
     """Konno-Ohmachi smoothed amplitude spectra of the horizontal motion rotated to each azimuth.
 
     Azimuth is measured clockwise from north: h(az) = N cos(az) + E sin(az), so 0 deg = N-S and 90 deg = E-W
@@ -73,35 +81,38 @@ def rotated_smoothed(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, 
     is cos(az) FFT(N) + sin(az) FFT(E): one FFT per component instead of one per azimuth.
     Same normalisation as smoothed_spectra(). Returns an array of shape (n_azimuths, len(grid))."""
     m = len(e)
-    W, nb = ko_matrix(m, dt, grid, b)
+    nf = fft_length(m, pad)
+    W, nb = ko_matrix(nf, dt, grid, b)
     tap, T = taper_window(m, window, taper), m * dt
-    FE = np.fft.rfft(detrend(np.asarray(e, float)) * tap)[1:nb + 1]
-    FN = np.fft.rfft(detrend(np.asarray(n, float)) * tap)[1:nb + 1]
+    FE = np.fft.rfft(detrend(np.asarray(e, float)) * tap, nf)[1:nb + 1]
+    FN = np.fft.rfft(detrend(np.asarray(n, float)) * tap, nf)[1:nb + 1]
     az = np.deg2rad(np.atleast_1d(np.asarray(azimuths_deg, float)))
     A = np.abs(np.cos(az)[:, None] * FN[None, :] + np.sin(az)[:, None] * FE[None, :]) * dt / np.sqrt(T)
     return A @ W.T
 
 
 def smoothed_power(seg: dict, dt: float, grid: np.ndarray, b: float = 20.0, taper: float = 0.05,
-                   window: str = "Cosine (Tukey)") -> dict:
+                   window: str = "Cosine (Tukey)", pad: bool = False) -> dict:
     """Konno-Ohmachi smoothed POWER spectra |FFT|² of each component (same normalisation as smoothed_spectra(),
     squared). Used for the diffuse-field H/V, which is built from energy densities."""
     n = len(next(iter(seg.values())))
-    W, nb = ko_matrix(n, dt, grid, b)
+    nf = fft_length(n, pad)
+    W, nb = ko_matrix(nf, dt, grid, b)
     tap, T = taper_window(n, window, taper), n * dt
-    return {c: W @ ((np.abs(np.fft.rfft(detrend(np.asarray(x, float)) * tap))[1:nb + 1] * dt / np.sqrt(T)) ** 2)
+    return {c: W @ ((np.abs(np.fft.rfft(detrend(np.asarray(x, float)) * tap, nf))[1:nb + 1] * dt / np.sqrt(T)) ** 2)
             for c, x in seg.items()}
 
 
 def smoothed_combined(e: np.ndarray, n: np.ndarray, dt: float, grid: np.ndarray, combine, b: float = 20.0,
-                      taper: float = 0.05, window: str = "Cosine (Tukey)") -> np.ndarray:
+                      taper: float = 0.05, window: str = "Cosine (Tukey)", pad: bool = False) -> np.ndarray:
     """Horizontal spectrum combined from the RAW amplitude spectra of E and N, then Konno-Ohmachi smoothed
     (combine-then-smooth, the order used by hvsrpy). combine(e_amp, n_amp) -> h_amp. Same normalisation as
     smoothed_spectra()."""
     m = len(e)
-    W, nb = ko_matrix(m, dt, grid, b)
+    nf = fft_length(m, pad)
+    W, nb = ko_matrix(nf, dt, grid, b)
     tap, T = taper_window(m, window, taper), m * dt
-    A = {k: np.abs(np.fft.rfft(detrend(np.asarray(x, float)) * tap))[1:nb + 1] * dt / np.sqrt(T)
+    A = {k: np.abs(np.fft.rfft(detrend(np.asarray(x, float)) * tap, nf))[1:nb + 1] * dt / np.sqrt(T)
          for k, x in (("E", e), ("N", n))}
     return W @ combine(A["E"], A["N"])
 

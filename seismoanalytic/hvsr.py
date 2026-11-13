@@ -32,6 +32,7 @@ class HVSRConfig:
     combine_before_smoothing: bool = False  # True: combine raw E, N amplitudes, then smooth (hvsrpy order);
     #                                       False: smooth E and N, then combine (Geopsy order, default)
     taper: float = 0.05                   # Tukey taper fraction
+    fft_pad: bool = False                 # zero-pad each window's FFT to a power of two >= 2**15 (as hvsrpy)
     # peaks and statistics
     peak_fmin: float = 0.1
     peak_fmax: float = 20.0
@@ -97,15 +98,16 @@ def spectra_for_hv(seg: dict, dt: float, cfg: HVSRConfig) -> dict:
     (rotdpp: cfg.rot_percentile-th percentile over azimuths 0 to 180 deg in cfg.rot_step_deg steps, as in
     Boore 2010's RotDnn but applied to the smoothed amplitude spectrum; "rotd50" is kept as an alias for 50;
     azimuth: one direction)."""
-    spec = smoothed_spectra(seg, dt, cfg.grid, cfg.ko_b, cfg.taper)
+    spec = smoothed_spectra(seg, dt, cfg.grid, cfg.ko_b, cfg.taper, pad=cfg.fft_pad)
     if cfg.h_use is None and cfg.h_combine in ("rotdpp", "rotd50", "azimuth"):
         az = [cfg.azimuth_deg] if cfg.h_combine == "azimuth" else np.arange(0.0, 180.0, cfg.rot_step_deg)
-        R = rotated_smoothed(seg["E"], seg["N"], dt, cfg.grid, az, cfg.ko_b, cfg.taper)
+        R = rotated_smoothed(seg["E"], seg["N"], dt, cfg.grid, az, cfg.ko_b, cfg.taper, pad=cfg.fft_pad)
         pp = 50.0 if cfg.h_combine == "rotd50" else cfg.rot_percentile
         spec["H"] = R[0] if cfg.h_combine == "azimuth" else np.percentile(R, pp, axis=0)
     elif cfg.h_use is None and cfg.combine_before_smoothing:
         spec["H"] = smoothed_combined(seg["E"], seg["N"], dt, cfg.grid,
-                                      lambda e, n: combine_h(e, n, cfg.h_combine), cfg.ko_b, cfg.taper)
+                                      lambda e, n: combine_h(e, n, cfg.h_combine), cfg.ko_b, cfg.taper,
+                                      pad=cfg.fft_pad)
     return spec
 
 
@@ -366,9 +368,10 @@ def mhvsr_azimuthal(data: dict, fs: float, cfg: HVSRConfig, step_deg: float = 10
     low = g < cfg.noise_min_cycles / cfg.noise_win_s
     for k, s in enumerate(starts):
         seg = {c: data[c][s:s + n_win] for c in "ENZ"}
-        z = smoothed_spectra({"Z": seg["Z"]}, 1.0 / fs, g, cfg.ko_b, cfg.taper)["Z"]
+        z = smoothed_spectra({"Z": seg["Z"]}, 1.0 / fs, g, cfg.ko_b, cfg.taper, pad=cfg.fft_pad)["Z"]
         with np.errstate(divide="ignore", invalid="ignore"):
-            hv = rotated_smoothed(seg["E"], seg["N"], 1.0 / fs, g, az, cfg.ko_b, cfg.taper) / z[None, :]
+            hv = rotated_smoothed(seg["E"], seg["N"], 1.0 / fs, g, az, cfg.ko_b, cfg.taper,
+                                  pad=cfg.fft_pad) / z[None, :]
         hv[:, low] = np.nan
         out[k] = hv
     return az, out, n_rej
@@ -420,7 +423,8 @@ def ehvsr_curves(data: dict, fs: float, tp: float, ts: float, cfg: HVSRConfig):
     if n1 - n0 < cfg.noise_min_s * fs:
         info["note"] = f"pre-P noise only {(n1 - n0) / fs:.0f} s (need {cfg.noise_min_s:g} s)"
         return curves, info
-    nspec = smoothed_spectra({c: data[c][n0:n1] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper)
+    nspec = smoothed_spectra({c: data[c][n0:n1] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper,
+                             pad=cfg.fft_pad)
     for w, dur in cfg.eq_windows.items():
         s0 = max(int((ts - cfg.s_pre_s) * fs), edge)
         s1 = n - edge if dur is None else min(s0 + int(dur * fs), n - edge)
@@ -531,7 +535,8 @@ def diffuse_field_hv(records: list, cfg: HVSRConfig) -> dict | None:
         starts, n_win, nr = _quiet_windows(data, fs, a, b, cfg)
         n_rej += nr
         for s0 in starts:
-            p = smoothed_power({c: data[c][s0:s0 + n_win] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper)
+            p = smoothed_power({c: data[c][s0:s0 + n_win] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper,
+                               pad=cfg.fft_pad)
             for c in "ENZ":
                 acc[c] = acc[c] + p[c]
             with np.errstate(divide="ignore", invalid="ignore"):

@@ -52,6 +52,19 @@ Counts-based files use the calibration factor in the sidebar; PEER and SAF files
 Several recordings can be uploaded at once; files are grouped into 3-component records by station, instrument and
 start time.
 
+## Validation
+
+Seismo Analytic is checked against hvsrpy 2.1 on synthetic records and on open, real ambient-noise data
+(CentrePort, Wellington; Cox & Vantassel 2018). With the same settings the two codes keep the same windows,
+give the same f0 and agree to a few hundredths of a per cent on the mean H/V curve. Details, figures and how to
+reproduce them: [`validation/README.md`](validation/README.md).
+
+```bash
+pip install hvsrpy ipython matplotlib
+python scripts/validate_hvsrpy.py
+python scripts/validate_centreport.py
+```
+
 ## Check against the z05 notebook
 
 ```bash

@@ -16,7 +16,7 @@ SETTINGS_KEYS = (
     "gm_fhp", "gm_damp", "gm_tmin", "gm_tmax", "gm_nper", "gm_thr", "gm_cavthr", "gm_si", "gm_asi", "gm_rot",
     "gm_curves", "gm_true", "gm_ylog", "gm_dc",
     "fs_b", "fs_taper", "fs_tapfrac", "fs_ecorr",
-    "mode", "hcomb", "hb", "h_fmin", "h_fmax", "h_az", "rot_step", "rot_pp", "f0_dist", "curve_dist", "h_first",
+    "mode", "hcomb", "hb", "h_fmin", "h_fmax", "h_az", "rot_step", "rot_pp", "f0_dist", "curve_dist", "h_first", "h_pad",
     "h_pfmin", "h_pfmax", "h_amin", "h_mincur", "h_win", "h_ovl", "h_trans", "show_pw", "h_slen", "h_snr", "h_ppad",
     "pick_src", "az_step", "az_view", "sp_kind", "sp_buf",
     "df_win", "df_ovl", "df_b", "df_trans", "df_fmin", "df_fmax", "df_pmin", "df_pmax", "df_vs",

@@ -111,3 +111,25 @@ def test_geopsy_hv_export(rec):
     ok = np.isfinite(d["hv"])
     assert np.allclose(rows[:, 0], d["freqs"][ok], rtol=1e-5) and np.allclose(rows[:, 1], d["hv"][ok], rtol=1e-5)
     assert np.all(rows[:, 2] <= rows[:, 1]) and np.all(rows[:, 3] >= rows[:, 1])
+
+
+def test_fft_padding_length_and_effect():
+    """fft_pad: power of two >= 2**15 (as hvsrpy); mean H/V changes only slightly, f0 not at all."""
+    from dataclasses import replace
+
+    from seismoanalytic.hvsr import HVSRConfig, log_stats, mhvsr_curves, peak_summary
+    from seismoanalytic.spectra import fft_length
+    from seismoanalytic.synthetic import noise_with_resonance
+    assert fft_length(10000, False) == 10000
+    assert fft_length(10000, True) == 32768 and fft_length(40000, True) == 65536 and fft_length(32768, True) == 32768
+    rec = noise_with_resonance(f0=2.0, a0=4.0, fs=100.0, duration_s=1200, seed=3)
+    cfg = HVSRConfig(f_min=0.2, f_max=20.0, n_freq=150, ko_b=40.0, noise_win_s=60.0, transient_max=1e9)
+    out = {}
+    for pad in (False, True):
+        c = replace(cfg, fft_pad=pad)
+        curves = mhvsr_curves(rec.data, rec.fs, c)[0]
+        mean = log_stats(curves, 1)[0]
+        out[pad] = (mean, peak_summary(mean, c)["f0_Hz"])
+    ok = np.isfinite(out[False][0]) & np.isfinite(out[True][0])
+    assert np.median(np.abs(out[True][0][ok] / out[False][0][ok] - 1)) < 0.01
+    assert abs(out[True][1] / out[False][1] - 1) < 0.03

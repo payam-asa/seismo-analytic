@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Validation on open, real data: `scripts/validate_centreport.py` compares Seismo Analytic with hvsrpy 2.1 on three
+  CentrePort (Wellington) ambient-noise records of Cox & Vantassel (2018), downloaded at run time and checked by
+  SHA-256. `validation/README.md` rewritten with both data sets.
+- HVSR option "Zero-pad the FFT of each window to a power of two ≥ 2¹⁵ (as hvsrpy)" (`HVSRConfig.fft_pad`,
+  `spectra.fft_length`). With it and the hvsrpy order, Seismo Analytic reproduces hvsrpy: same rejected windows,
+  same f0, mean curves within 0.01–0.06 % (median). Default unchanged (no padding).
 - Sidebar "Settings file": save all processing, HVSR, diffuse-field and inversion settings (incl. the edited
   inversion search limits) to JSON and load them again (`seismoanalytic/settings.py`), so an analysis can be
   repeated exactly. Record-specific choices (shown record, picks, coordinates) are not saved.
