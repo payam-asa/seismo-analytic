@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Sidebar "Settings file": save all processing, HVSR, diffuse-field and inversion settings (incl. the edited
+  inversion search limits) to JSON and load them again (`seismoanalytic/settings.py`), so an analysis can be
+  repeated exactly. Record-specific choices (shown record, picks, coordinates) are not saved.
+- Misfit-vs-Vs30 plot: log axis labelled 1, 2, 3, 5, 10, 20, … in full.
 - Tab 5: inversion of an H/V curve for a layered Vs profile and a Vs30 range (ported from the author's z03
   notebook): Kawase et al. (2011) earthquake H/V forward model with optional sensor depth; search limits by f0 group
   from Table 1 of Pornsopin et al. (2024), editable; random search + neighbourhood refinement; Vs30 percentiles

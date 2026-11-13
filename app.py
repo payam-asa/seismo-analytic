@@ -24,6 +24,7 @@ from seismoanalytic.picking import _band, find_events, pick_ps
 from seismoanalytic.processing import default_band, process
 from seismoanalytic.inversion import (NEHRP, TABLE1_PORNSOPIN2024, InvConfig, envelope, forward_hv, group_for,
                                       run_inversion, step_profile)
+from seismoanalytic.settings import apply_settings, settings_json
 from seismoanalytic.spatial import local_xy_km, spatial_f0, voronoi_raster, voronoi_weights
 from seismoanalytic.spectra import (SMOOTHERS, TAPERS, fourier, log_grid, smooth_spectrum, smoothed_spectra,
                                     taper_window, thin_loglog)
@@ -132,10 +133,28 @@ def decimate_for_plot(x, fs, max_pts=4000):
     return np.arange(0, len(x), step) / fs, x[::step]
 
 
+def load_settings():
+    """Callback of the settings uploader: copy the file's values into the widgets' session state."""
+    up = st.session_state.get("cfg_file")
+    if up is None:
+        return
+    try:
+        n, lim, ver = apply_settings(st.session_state, up.getvalue())
+        if lim is not None:
+            st.session_state["_inv_limits_loaded"] = lim
+            st.session_state["_cfg_n"] = st.session_state.get("_cfg_n", 0) + 1
+        msg = f"Loaded {n} settings from {up.name}."
+        if ver and ver != __version__:
+            msg += f" Saved with v{ver}, this is v{__version__}: check the values."
+        st.session_state["_cfg_msg"] = ("ok", msg)
+    except Exception as e:  # noqa: BLE001
+        st.session_state["_cfg_msg"] = ("err", f"Could not read the settings file: {e}")
+
+
 with st.sidebar:
     st.title("Seismo Analytic")
     st.caption(f"v{__version__} · HVSR and site characterisation")
-    source = st.radio("Data", ["Upload files", "Synthetic demo"], horizontal=True)
+    source = st.radio("Data", ["Upload files", "Synthetic demo"], horizontal=True, key="source")
     records = []
     if source == "Upload files":
         files = st.file_uploader("MiniSEED, SAC, GCF, GSE2, K-NET, SEISAN and other ObsPy formats; SAF (SESAME "
@@ -144,7 +163,8 @@ with st.sidebar:
                                  help="Counts-based formats (MiniSEED, SAC, GCF, …) use the calibration factor below. "
                                       "PEER files are in g and converted to m/s²; SAF files with UNITS m/s, mm/s, "
                                       "m/s², cm/s² or g are converted to SI. These are not divided by the factor.")
-        fs_text = st.number_input("Sample rate for text files without a time column (Hz)", value=100.0, min_value=0.1)
+        fs_text = st.number_input("Sample rate for text files without a time column (Hz)", value=100.0, min_value=0.1,
+                                  key="fs_text")
         if files:
             payload = tuple((f.name, f.getvalue()) for f in files)
             try:
@@ -164,9 +184,9 @@ with st.sidebar:
                 st.success(f"{len(records)} record(s) from {len(files)} file(s)")
     else:
         st.info("Synthetic noise with a known resonance, plus 3 transients. For testing only.")
-        f0d = st.number_input("True f0 (Hz)", 0.1, 20.0, 1.0)
-        a0d = st.number_input("True A0", 1.0, 20.0, 4.0)
-        mins = st.slider("Length (min)", 10, 60, 30)
+        f0d = st.number_input("True f0 (Hz)", 0.1, 20.0, 1.0, key="demo_f0")
+        a0d = st.number_input("True A0", 1.0, 20.0, 4.0, key="demo_a0")
+        mins = st.slider("Length (min)", 10, 60, 30, key="demo_min")
         records = load_demo(f0d, a0d, mins)
 
     st.divider()
@@ -188,8 +208,8 @@ with st.sidebar:
                    "(e.g. 3000000000). Enter that number as it is, not 1 / value.")
     else:
         st.caption(f"Counts ÷ {sens:.6g} → m/s (velocimeter) or m/s² (accelerometer).")
-    do_detrend = st.checkbox("Linear detrend", True)
-    use_bp = st.checkbox("Zero-phase bandpass", False,
+    do_detrend = st.checkbox("Linear detrend", True, key="detrend")
+    use_bp = st.checkbox("Zero-phase bandpass", False, key="use_bp",
                          help="Off by default: the same filter on all components cancels in H/V. "
                               "Turn on for waveform viewing.")
     pref0 = records[0].prefix if records else ""
@@ -197,8 +217,20 @@ with st.sidebar:
     band = None
     if use_bp:
         c1, c2 = st.columns(2)
-        band = (c1.number_input("Low (Hz)", value=lo_d, min_value=0.001), c2.number_input("High (Hz)", value=hi_d))
-    despike = st.checkbox("Hampel despike", False)
+        band = (c1.number_input("Low (Hz)", value=lo_d, min_value=0.001, key="bp_lo"),
+                c2.number_input("High (Hz)", value=hi_d, key="bp_hi"))
+    despike = st.checkbox("Hampel despike", False, key="despike")
+    with st.expander("Settings file"):
+        st.caption("Save every processing, HVSR and inversion setting to a JSON file, and load it later or send it "
+                   "with your results, so the analysis can be repeated exactly.")
+        st.download_button("Save settings (JSON)",
+                           settings_json(st.session_state, __version__, st.session_state.get("_inv_limits")),
+                           file_name="seismoanalytic_settings.json", mime="application/json", key="cfg_save",
+                           width="stretch")
+        st.file_uploader("Load settings (JSON)", type=["json"], key="cfg_file", on_change=load_settings)
+        if "_cfg_msg" in st.session_state:
+            kind, msg = st.session_state["_cfg_msg"]
+            (st.success if kind == "ok" else st.error)(msg)
 
 if not records:
     st.title("Seismo Analytic")
@@ -586,7 +618,7 @@ with tab_spec:
     r = records[k2]
     c1, c2 = st.columns([3, 1])
     t0, t1 = c1.slider("Time window (s)", 0.0, float(r.duration), (0.0, float(r.duration)))
-    b = c2.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0)
+    b = c2.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0, key="fs_b")
     c1, c2, c3 = st.columns([2, 1, 1])
     tap_kind = c1.selectbox("Taper", TAPERS, key="fs_taper",
                             help="Cosine (Tukey): flat middle, tapered ends. Hann, Hamming and Linear (Bartlett) taper "
@@ -631,8 +663,8 @@ with tab_hv:
                                   "two horizontal time series before the FFT. Azimuth is clockwise from north: "
                                   "0° = N-S, 90° = E-W.")
         ko_b = c2.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0, key="hb")
-        fmin = c3.number_input("f min (Hz)", 0.01, 5.0, 0.05)
-        fmax = c4.number_input("f max (Hz)", 1.0, 100.0, 25.0)
+        fmin = c3.number_input("f min (Hz)", 0.01, 5.0, 0.05, key="h_fmin")
+        fmax = c4.number_input("f max (Hz)", 1.0, 100.0, 25.0, key="h_fmax")
         c1, c2, c3, c4 = st.columns(4)
         h_az = c1.number_input("Azimuth (°, clockwise from N)", 0.0, 179.0, 0.0, step=5.0, key="h_az",
                                disabled=hcomb != "azimuth", help="Single azimuth only.")
@@ -653,15 +685,15 @@ with tab_hv:
                                    "spectra, then smooth (as hvsrpy). For random noise the combine-first order reads "
                                    "about 7 % lower; see validation/README.md.")
         c1, c2, c3, c4 = st.columns(4)
-        pfmin = c1.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1)
-        pfmax = c2.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0)
-        amin = c3.number_input("Clear-peak min H/V", 1.0, 10.0, 2.0)
-        mincur = c4.number_input("Min curves per frequency", 1, 20, 3)
+        pfmin = c1.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1, key="h_pfmin")
+        pfmax = c2.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0, key="h_pfmax")
+        amin = c3.number_input("Clear-peak min H/V", 1.0, 10.0, 2.0, key="h_amin")
+        mincur = c4.number_input("Min curves per frequency", 1, 20, 3, key="h_mincur")
         if mode.startswith("Ambient"):
             c1, c2, c3 = st.columns(3)
-            win = c1.number_input("Window length (s)", 10.0, 600.0, 100.0)
-            ovl = c2.slider("Overlap", 0.0, 0.9, 0.5)
-            trans = c3.number_input("Anti-trigger: reject if 1-s RMS > × median", 1.5, 20.0, 3.0)
+            win = c1.number_input("Window length (s)", 10.0, 600.0, 100.0, key="h_win")
+            ovl = c2.slider("Overlap", 0.0, 0.9, 0.5, key="h_ovl")
+            trans = c3.number_input("Anti-trigger: reject if 1-s RMS > × median", 1.5, 20.0, 3.0, key="h_trans")
             show_pw = st.checkbox("Also show H/V from averaged spectral powers √(⟨H²⟩/⟨V²⟩) (Albarello & Lunedei "
                                   "2013)", True, key="show_pw",
                                   help="Ratio of the window-averaged horizontal and vertical powers instead of the "
@@ -669,9 +701,9 @@ with tab_hv:
                                        "windows.")
         else:
             c1, c2, c3 = st.columns(3)
-            s_len = c1.number_input("S window length (s)", 10.0, 300.0, 60.0)
-            snr = c2.number_input("Min spectral SNR", 1.0, 20.0, 5.0)
-            p_pad = c3.number_input("Pre-P noise ends before P (s)", 0.0, 30.0, 5.0)
+            s_len = c1.number_input("S window length (s)", 10.0, 300.0, 60.0, key="h_slen")
+            snr = c2.number_input("Min spectral SNR", 1.0, 20.0, 5.0, key="h_snr")
+            p_pad = c3.number_input("Pre-P noise ends before P (s)", 0.0, 30.0, 5.0, key="h_ppad")
     cfg = HVSRConfig(h_combine=hcomb, azimuth_deg=h_az, rot_step_deg=rot_step, rot_percentile=rot_pp, ko_b=ko_b,
                      f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
                      peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur),
@@ -1285,7 +1317,17 @@ with tab_diff:
                             "h_min (m)": [r[0] for r in t1["h"]] + [None], "h_max (m)": [r[1] for r in t1["h"]] + [None],
                             "Vs_min (m/s)": [r[0] for r in t1["vs"]], "Vs_max (m/s)": [r[1] for r in t1["vs"]],
                             "rho_min (kg/m³)": [r[0] for r in t1["rho"]], "rho_max (kg/m³)": [r[1] for r in t1["rho"]]})
-        tdf = st.data_editor(tdf, hide_index=True, disabled=["layer"], key=f"inv_table_{group}", width="stretch")
+        lim = st.session_state.get("_inv_limits_loaded")
+        if lim and lim.get("group") == group and isinstance(lim.get("rows"), dict):
+            try:
+                tdf = pd.DataFrame(lim["rows"])[list(tdf.columns)]
+            except (KeyError, ValueError):
+                pass
+        tdf = st.data_editor(tdf, hide_index=True, disabled=["layer"],
+                             key=f"inv_table_{group}_{st.session_state.get('_cfg_n', 0)}", width="stretch")
+        st.session_state["_inv_limits"] = {"group": group, "rows": {
+            c: [None if (isinstance(x, float) and np.isnan(x)) else (x.item() if isinstance(x, np.generic) else x)
+                for x in tdf[c]] for c in tdf.columns}}
         with st.expander("Inversion settings"):
             c1, c2, c3, c4 = st.columns(4)
             i_fmin = c1.number_input("Fit from (Hz)", 0.01, 10.0, max(0.2, float(np.nanmin(f_obs))), key="inv_fmin")
@@ -1418,7 +1460,8 @@ with tab_diff:
                                        marker=dict(size=3, color="rgba(150,150,150,0.35)"), name="evaluated"))
             fig.add_trace(go.Scattergl(x=v30, y=ir["misfit"], mode="markers", marker=dict(size=4, color="steelblue"),
                                        name="accepted"))
-            fig.update_layout(xaxis_title="Vs30 (m/s)", yaxis=dict(type="log", title="misfit"), height=360,
+            fig.update_layout(xaxis_title="Vs30 (m/s)", yaxis=dict(type="log", title="misfit", tickvals=[1, 2, 3, 5, 10, 20, 50, 100, 200],
+                                                        ticktext=["1", "2", "3", "5", "10", "20", "50", "100", "200"]), height=360,
                               margin=dict(l=50, r=10, t=30, b=40), legend=dict(x=0.01, y=1.1, orientation="h"))
             c2.markdown("**Misfit against Vs30** (a flat floor = Vs30 poorly constrained)")
             c2.plotly_chart(fig, width="stretch")
