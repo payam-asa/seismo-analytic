@@ -31,7 +31,7 @@ The two codes differ in two processing choices, both of which Seismo Analytic of
 
 | Choice | hvsrpy | Seismo Analytic default | Seismo Analytic option |
 |---|---|---|---|
-| Order of combining E, N and smoothing | combine raw amplitudes → smooth | smooth E and N → combine (as Geopsy) | "Combine E, N before smoothing (hvsrpy order)" |
+| Order of combining E, N and smoothing | combine raw amplitudes → smooth | smooth E and N → combine | "Combine E, N before smoothing (hvsrpy, Geopsy order)" |
 | FFT length of each window | zero-padded to a power of two ≥ 2¹⁵ | window length (no padding) | "Zero-pad the FFT … (as hvsrpy)" |
 
 Seismo Analytic is run in three variants: **hvsrpy settings** (both options on), **combine → smooth without

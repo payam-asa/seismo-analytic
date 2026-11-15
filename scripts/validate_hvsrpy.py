@@ -10,8 +10,8 @@ Writes  validation/hvsrpy_comparison.csv  and  validation/hvsrpy_comparison.png
 
 Both programs get the same settings: 100-s windows without overlap, linear detrend, 10 % Tukey taper,
 Konno-Ohmachi b = 40, the same log-spaced frequencies, geometric-mean horizontal, lognormal statistics. Seismo
-Analytic is run in both orders of combining and smoothing (its default smooths E and N first, like Geopsy; hvsrpy
-combines the raw amplitudes first). The comparison is made without window rejection and with the frequency-domain rejection of Cox et al. (2020), n = 2.
+Analytic is run in both orders of combining and smoothing (its default smooths E and N first; hvsrpy and Geopsy 3
+combine the raw amplitudes first). The comparison is made without window rejection and with the frequency-domain rejection of Cox et al. (2020), n = 2.
 hvsrpy also zero-pads each window's FFT to a power of two (>= 2^15); Seismo Analytic does this with
 fft_pad=True, which is run as the 'hvsrpy settings' variant.
 Seismo Analytic's transient anti-trigger is switched off so that both programs see the same windows.

@@ -679,10 +679,10 @@ with tab_hv:
         curve_dist = c2.selectbox("Distribution of mean curve", ["lognormal", "normal"], key="curve_dist",
                                   help="Lognormal: geometric mean ×/÷ e^σ (SESAME practice, never below zero). "
                                        "Normal: arithmetic mean ± σ.")
-        h_first = c3.checkbox("Combine E, N before smoothing (hvsrpy order)", False, key="h_first",
+        h_first = c3.checkbox("Combine E, N before smoothing (hvsrpy, Geopsy order)", False, key="h_first",
                               disabled=hcomb in ("rotdpp", "azimuth"),
-                              help="Default: smooth E and N, then combine (as Geopsy). On: combine the raw amplitude "
-                                   "spectra, then smooth (as hvsrpy). For random noise the combine-first order reads "
+                              help="Default: smooth E and N, then combine. On: combine the raw amplitude "
+                                   "spectra, then smooth (as hvsrpy and Geopsy 3). For random noise the combine-first order reads "
                                    "about 7 % lower; see validation/README.md.")
         h_pad = st.checkbox("Zero-pad the FFT of each window to a power of two ≥ 2¹⁵ (as hvsrpy)", False, key="h_pad",
                             help="Padding interpolates the spectrum; it adds no information. It changes single-window "
@@ -1510,7 +1510,8 @@ factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotat
   mean (E+N)/2, quadratic mean = squared average √((E²+N²)/2), vector summation = total horizontal energy
   √(E²+N²), maximum horizontal value max(E, N), RotDpp (ppth percentile over azimuths 0–180° of the rotated
   horizontal; 50 = RotD50, 100 = RotD100) or a single azimuth.
-- Order: E and N are smoothed and then combined (as Geopsy); optionally combined first and then smoothed (as hvsrpy),
+- Order: E and N are smoothed and then combined (default); optionally combined first and then smoothed (as hvsrpy and
+  Geopsy 3),
   which reads about 7 % lower for random noise. Validated against hvsrpy 2.1: see validation/README.md.
 - Mean curve: lognormal (geometric mean ×/÷ e^σ, default) or normal (mean ± σ). f0 of the individual curves:
   lognormal or normal mean ± 1σ (red band). Optional reference curve √(⟨H²⟩/⟨V²⟩) from window-averaged powers

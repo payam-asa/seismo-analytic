@@ -30,7 +30,8 @@ class HVSRConfig:
     curve_dist: str = "lognormal"         # statistics of the mean H/V curve across curves: "lognormal" or "normal"
     f0_dist: str = "lognormal"            # distribution of the per-curve f0 used for the f0 ± 1σ band
     combine_before_smoothing: bool = False  # True: combine raw E, N amplitudes, then smooth (hvsrpy order);
-    #                                       False: smooth E and N, then combine (Geopsy order, default)
+    #                                       False: smooth E and N, then combine (default). Geopsy 3 also
+    #                                       combines first (GeopsyWiki, H/V toolbox, Processing tab)
     taper: float = 0.05                   # Tukey taper fraction
     fft_pad: bool = False                 # zero-pad each window's FFT to a power of two >= 2**15 (as hvsrpy)
     # peaks and statistics
