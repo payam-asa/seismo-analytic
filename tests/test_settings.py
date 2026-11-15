@@ -38,7 +38,12 @@ def test_nan_and_arrays_are_not_saved():
 
 def test_keys_exist_in_app():
     app = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")).read()
-    missing = [k for k in SETTINGS_KEYS if f'key="{k}"' not in app]
+    def present(k):
+        if f'key="{k}"' in app:
+            return True
+        prefix, rest = k.split("_", 1) if "_" in k else (k, "")
+        return f'anti_trigger_inputs("{prefix}"' in app and f'key=f"{{prefix}}_{rest}"' in app
+    missing = [k for k in SETTINGS_KEYS if not present(k)]
     assert not missing, missing
 
 

@@ -28,7 +28,7 @@ folder = os.path.join(SEIS, "z-Data_Aligned", STA)
 idx = pd.read_csv(os.path.join(folder, f"index_{PREF}.csv"))
 if LIMIT:
     idx = idx.head(LIMIT)
-cfg = HVSRConfig()
+cfg = HVSRConfig(anti_trigger="rms")      # the z05 notebook uses the 1-s RMS anti-trigger
 HV_MIN_OK = 0.1
 NOISE_FROM = {"NOT_DETECTED": "whole", "USE": "pre-P", "CHECK": "pre-P"}
 

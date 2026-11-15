@@ -123,7 +123,7 @@ def test_fft_padding_length_and_effect():
     assert fft_length(10000, False) == 10000
     assert fft_length(10000, True) == 32768 and fft_length(40000, True) == 65536 and fft_length(32768, True) == 32768
     rec = noise_with_resonance(f0=2.0, a0=4.0, fs=100.0, duration_s=1200, seed=3)
-    cfg = HVSRConfig(f_min=0.2, f_max=20.0, n_freq=150, ko_b=40.0, noise_win_s=60.0, transient_max=1e9)
+    cfg = HVSRConfig(f_min=0.2, f_max=20.0, n_freq=150, ko_b=40.0, noise_win_s=60.0, anti_trigger="none")
     out = {}
     for pad in (False, True):
         c = replace(cfg, fft_pad=pad)

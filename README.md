@@ -81,7 +81,7 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
 | `io.py` | MiniSEED/SAC (ObsPy), TSPAIR, text readers; grouping into 3-component records | Combined §2 |
 | `processing.py` | Calibration, detrend, zero-phase bandpass, Hampel despike, instrument-aware band | Combined §3 |
 | `spectra.py` | Konno–Ohmachi weights from FFT bins to a log grid; smoothed spectra | z05 §1 |
-| `hvsr.py` | `HVSRConfig`; MHVSR windows with anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME; RotD50 / azimuth horizontals; azimuthal HVSR; diffuse-field H/V | z05 §0, §1, §3; new |
+| `hvsr.py` | `HVSRConfig`; MHVSR windows with STA/LTA (SESAME, as Geopsy) or 1-s RMS anti-trigger; EHVSR S / S + coda with SNR mask; lognormal stats; Cox et al. rejection; peaks; SESAME; RotD50 / azimuth horizontals; azimuthal HVSR; diffuse-field H/V | z05 §0, §1, §3; new |
 | `spatial.py` | Voronoi area weights of stations inside the (buffered) convex hull; area-weighted lognormal f0 statistics, deterministic or statistical (after Cheng et al. 2021) | new |
 | `inversion.py` | Kawase et al. (2011) earthquake H/V forward model (Thomson–Haskell S and P transfer functions, sensor depth), Table 1 limits of Pornsopin et al. (2024), random + neighbourhood search, Vs30 percentiles and NEHRP classes | z03 |
 | `picking.py` | Automatic P (STA/LTA + AIC on Z) and S (AIC on the horizontals) picks; theoretical first P and S from a catalogue event (USGS) with iasp91 | new |

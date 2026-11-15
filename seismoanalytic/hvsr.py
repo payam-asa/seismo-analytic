@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.signal import detrend, find_peaks
 
+from .processing import bandpass
 from .spectra import log_grid, rotated_smoothed, smoothed_combined, smoothed_power, smoothed_spectra
 
 
@@ -45,7 +46,14 @@ class HVSRConfig:
     # MHVSR (ambient noise)
     noise_win_s: float = 100.0            # SESAME needs f0 > 10 / window length
     noise_overlap: float = 0.5
-    transient_max: float = 3.0            # reject a window whose loudest 1-s RMS > this × its median 1-s RMS
+    anti_trigger: str = "stalta"          # window selection for ambient noise: "rms", "stalta" or "none"
+    transient_max: float = 3.0            # "rms": reject a window whose loudest 1-s RMS > this × its median 1-s RMS
+    sta_s: float = 1.0                    # "stalta": short-term average length (s)
+    lta_s: float = 30.0                   # "stalta": long-term average length (s)
+    stalta_min: float = 0.2               # "stalta": a sample is bad where STA/LTA < this (drop-outs)...
+    stalta_max: float = 2.5               # ... or > this (transients), on any used component
+    stalta_band: tuple | None = None      # "stalta": (f_low, f_high) to compute STA/LTA on a filtered copy;
+    #                                       the H/V itself is always computed from the unfiltered signal
     noise_min_cycles: float = 10.0        # frequencies below this / window length are masked
     # EHVSR (earthquake)
     eq_windows: dict = field(default_factory=lambda: {"S": 60.0, "S_coda": None})   # s after (S - s_pre_s); None = to end
@@ -278,16 +286,88 @@ def sesame_check(hv, hv_lo, hv_hi, curves, win_len, n_win, cfg: HVSRConfig, f0=N
 
 
 # ---------------------------------------------------------------- curves from records
+def stalta_ratio(x: np.ndarray, fs: float, sta_s: float, lta_s: float) -> np.ndarray:
+    """STA/LTA of the absolute amplitude, both averages trailing (ending at each sample), as in SESAME (2004) and
+    Geopsy's anti-trigger. x is detrended first. Samples before a full LTA is available are NaN."""
+    x = detrend(np.asarray(x, float))
+    ns, nl = max(1, int(round(sta_s * fs))), max(1, int(round(lta_s * fs)))
+    c = np.concatenate([[0.0], np.cumsum(np.abs(x))])
+    r = np.full(len(x), np.nan)
+    if len(x) < nl:
+        return r
+    i = np.arange(nl - 1, len(x))
+    sta = (c[i + 1] - c[i + 1 - ns]) / ns
+    lta = (c[i + 1] - c[i + 1 - nl]) / nl
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r[i] = np.where(lta > 0, sta / lta, np.nan)
+    return r
+
+
+def stalta_bad(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig, comps: str | None = None):
+    """Bad-sample mask between samples a and b: STA/LTA outside [cfg.stalta_min, cfg.stalta_max] on any of the
+    used components, or not yet defined (first LTA seconds). Returns (bad, ratios) with ratios[c] for plotting."""
+    comps = comps or ("ENZ" if cfg.h_use is None else cfg.comps)
+    bad = np.zeros(b - a, bool)
+    ratios = {}
+    for c in comps:
+        x = np.asarray(data[c][a:b], float)
+        if cfg.stalta_band is not None:
+            lo, hi = cfg.stalta_band
+            x = bandpass(detrend(x), fs, lo, min(hi, 0.45 * fs))
+        r = stalta_ratio(x, fs, cfg.sta_s, cfg.lta_s)
+        ratios[c] = r
+        with np.errstate(invalid="ignore"):
+            bad |= ~((r >= cfg.stalta_min) & (r <= cfg.stalta_max))
+    return bad, ratios
+
+
+def stalta_windows(bad: np.ndarray, n_win: int, step: int) -> list[int]:
+    """Place windows of n_win samples where no sample is bad (Geopsy-style): scan from the start, take the first
+    clean position, move on by `step` (window length × (1 − overlap)); when a window would contain bad samples,
+    jump to just after the last bad one. Returns start offsets (relative to the start of `bad`)."""
+    n = len(bad)
+    cb = np.concatenate([[0], np.cumsum(bad)])
+    last_bad = np.where(bad, np.arange(n), -1)
+    last_bad = np.maximum.accumulate(last_bad) if n else last_bad
+    starts, s = [], 0
+    while s + n_win <= n:
+        if cb[s + n_win] - cb[s] == 0:
+            starts.append(s)
+            s += step
+        else:
+            s = int(last_bad[s + n_win - 1]) + 1
+    return starts
+
+
 def _quiet_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
-    """Start samples of the noise windows between samples a and b that pass the anti-trigger
-    (no 1-s burst louder than cfg.transient_max x the window's median 1-s RMS on any component).
+    """Start samples of the noise windows between samples a and b that pass the anti-trigger.
+
+    cfg.anti_trigger:
+      "rms"    windows on a fixed grid; a window is rejected when its loudest 1-s RMS exceeds cfg.transient_max ×
+               its median 1-s RMS on any component.
+      "stalta" STA/LTA of the absolute amplitude must stay within [cfg.stalta_min, cfg.stalta_max] on every used
+               component (SESAME 2004; as Geopsy); windows are placed in the clean stretches, so a short transient
+               moves the next window instead of costing a whole one. n_rejected is then the number of fixed-grid
+               windows that would have contained a bad sample.
+      "none"   every window on the grid.
     Returns (starts, window length in samples, n_rejected)."""
     n_win = int(round(cfg.noise_win_s * fs))
     step = max(1, int(round(n_win * (1 - cfg.noise_overlap))))
+    grid = range(a, b - n_win + 1, step)
+    if cfg.anti_trigger == "none":
+        return list(grid), n_win, 0
+    if cfg.anti_trigger == "stalta":
+        bad, _ = stalta_bad(data, fs, a, b, cfg)
+        starts = [a + s for s in stalta_windows(bad, n_win, step)]
+        cb = np.concatenate([[0], np.cumsum(bad)])
+        n_rej = sum(1 for s in grid if cb[s - a + n_win] - cb[s - a] > 0)
+        return starts, n_win, n_rej
+    if cfg.anti_trigger != "rms":
+        raise ValueError(f"anti_trigger must be 'rms', 'stalta' or 'none', not {cfg.anti_trigger!r}")
     blk = max(int(fs), 1)
     comps = "ENZ" if cfg.h_use is None else cfg.comps
     starts, n_rej = [], 0
-    for s in range(a, b - n_win + 1, step):
+    for s in grid:
         loud = False
         for c in comps:
             x = detrend(data[c][s:s + n_win])
@@ -301,6 +381,14 @@ def _quiet_windows(data: dict, fs: float, a: int, b: int, cfg: HVSRConfig):
         else:
             starts.append(s)
     return starts, n_win, n_rej
+
+
+def noise_window_starts(data: dict, fs: float, cfg: HVSRConfig, t0: float | None = None, t1: float | None = None):
+    """The noise windows mhvsr_curves() would use: (start samples, window length in samples, n_rejected)."""
+    a, b = _record_range(data, fs, cfg, t0, t1)
+    if b - a < cfg.noise_win_s * fs:
+        return [], int(round(cfg.noise_win_s * fs)), 0
+    return _quiet_windows(data, fs, a, b, cfg)
 
 
 def _record_range(data: dict, fs: float, cfg: HVSRConfig, t0, t1):

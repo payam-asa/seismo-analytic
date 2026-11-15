@@ -14,7 +14,7 @@ Analytic is run in both orders of combining and smoothing (its default smooths E
 combine the raw amplitudes first). The comparison is made without window rejection and with the frequency-domain rejection of Cox et al. (2020), n = 2.
 hvsrpy also zero-pads each window's FFT to a power of two (>= 2^15); Seismo Analytic does this with
 fft_pad=True, which is run as the 'hvsrpy settings' variant.
-Seismo Analytic's transient anti-trigger is switched off so that both programs see the same windows.
+Seismo Analytic's anti-trigger is switched off so that both programs see the same windows.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from seismoanalytic.synthetic import noise_with_resonance  # noqa: E402
 
 WIN = 100.0
 CFG = HVSRConfig(f_min=0.2, f_max=20.0, n_freq=200, ko_b=40.0, taper=0.1, noise_win_s=WIN, noise_overlap=0.0,
-                 transient_max=1e9, edge_s=0.0, min_curves=1, peak_fmin=0.2, peak_fmax=15.0)
+                 anti_trigger="none", edge_s=0.0, min_curves=1, peak_fmin=0.2, peak_fmax=15.0)
 
 
 # Seismo Analytic variants: (combine before smoothing, zero-padded FFT) -> description

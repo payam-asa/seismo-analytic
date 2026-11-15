@@ -17,9 +17,10 @@ SETTINGS_KEYS = (
     "gm_curves", "gm_true", "gm_ylog", "gm_dc",
     "fs_b", "fs_taper", "fs_tapfrac", "fs_ecorr",
     "mode", "hcomb", "hb", "h_fmin", "h_fmax", "h_az", "rot_step", "rot_pp", "f0_dist", "curve_dist", "h_first", "h_pad",
-    "h_pfmin", "h_pfmax", "h_amin", "h_mincur", "h_win", "h_ovl", "h_trans", "show_pw", "h_slen", "h_snr", "h_ppad",
+    "h_pfmin", "h_pfmax", "h_amin", "h_mincur", "h_win", "h_ovl", "h_trans", "h_at", "h_sta", "h_lta", "h_smin",
+    "h_smax", "h_sfilt", "h_sblo", "h_sbhi", "show_pw", "h_slen", "h_snr", "h_ppad",
     "pick_src", "az_step", "az_view", "sp_kind", "sp_buf",
-    "df_win", "df_ovl", "df_b", "df_trans", "df_fmin", "df_fmax", "df_pmin", "df_pmax", "df_vs",
+    "df_win", "df_ovl", "df_b", "df_trans", "df_at", "df_sta", "df_lta", "df_smin", "df_smax", "df_fmin", "df_fmax", "df_pmin", "df_pmax", "df_vs",
     "inv_group", "inv_z", "inv_nrand", "inv_fmin", "inv_fmax", "inv_pw", "inv_sf", "inv_ds", "inv_dh", "inv_acc",
     "inv_inc", "inv_seed",
 )

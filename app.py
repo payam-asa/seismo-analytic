@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -14,8 +15,8 @@ from plotly.subplots import make_subplots
 
 from seismoanalytic import __version__
 from seismoanalytic.hvsr import (H_COMBINE, HVSRConfig, azimuthal_stats, depth_from_f0, diffuse_field_hv, ehvsr_curves,
-                                 geopsy_hv_text, mhvsr_azimuthal, mhvsr_curves, power_ratio_hv,
-                                 site_stats)
+                                 geopsy_hv_text, mhvsr_azimuthal, mhvsr_curves, noise_window_starts,
+                                 power_ratio_hv, site_stats, stalta_bad)
 from seismoanalytic.intensity import (G as G_ACC, arias_buildup, asi, default_periods, horizontal_spectra,
                                       housner_si, response_spectra, time_domain_ims)
 from seismoanalytic.io import read_any
@@ -131,6 +132,38 @@ def pick_band(x, fs):
 def decimate_for_plot(x, fs, max_pts=4000):
     step = max(1, len(x) // max_pts)
     return np.arange(0, len(x), step) / fs, x[::step]
+
+
+AT_OPTIONS = {"STA/LTA (SESAME 2004, as Geopsy)": "stalta", "1-s RMS burst check": "rms", "None": "none"}
+
+
+def anti_trigger_inputs(prefix: str, with_filter: bool = True) -> dict:
+    """Anti-trigger widgets; returns the HVSRConfig fields. prefix keeps the keys of different tabs apart."""
+    choice = st.selectbox("Anti-trigger (window selection)", list(AT_OPTIONS), key=f"{prefix}_at",
+                          help="STA/LTA: the short-term/long-term average of the absolute amplitude must stay "
+                               "between the limits on E, N and Z; windows are placed in the clean stretches, so a "
+                               "transient only moves the next window. It also catches drop-outs (ratio too low). "
+                               "1-s RMS: fixed windows; a window is rejected when its loudest 1-s RMS exceeds the "
+                               "factor × its median 1-s RMS (bursts only).")
+    kind = AT_OPTIONS[choice]
+    out = {"anti_trigger": kind}
+    if kind == "stalta":
+        c1, c2, c3, c4 = st.columns(4)
+        out["sta_s"] = c1.number_input("STA (s)", 0.1, 10.0, 1.0, key=f"{prefix}_sta")
+        out["lta_s"] = c2.number_input("LTA (s)", 5.0, 300.0, 30.0, key=f"{prefix}_lta",
+                                       help="The first LTA seconds of a record cannot be used (no full LTA yet).")
+        out["stalta_min"] = c3.number_input("Min STA/LTA", 0.0, 1.0, 0.2, key=f"{prefix}_smin")
+        out["stalta_max"] = c4.number_input("Max STA/LTA", 1.0, 20.0, 2.5, key=f"{prefix}_smax")
+        if with_filter and st.checkbox("Compute STA/LTA on a band-pass filtered copy", False, key=f"{prefix}_sfilt",
+                                       help="The filter is used only to find transients; H/V is computed from the "
+                                            "unfiltered signal."):
+            c1, c2 = st.columns(2)
+            out["stalta_band"] = (c1.number_input("Filter low (Hz)", 0.01, 50.0, 0.5, key=f"{prefix}_sblo"),
+                                  c2.number_input("Filter high (Hz)", 0.1, 100.0, 20.0, key=f"{prefix}_sbhi"))
+    elif kind == "rms":
+        out["transient_max"] = st.number_input("Reject a window if its loudest 1-s RMS > × its median", 1.5, 20.0,
+                                               3.0, key=f"{prefix}_trans")
+    return out
 
 
 def load_settings():
@@ -694,10 +727,10 @@ with tab_hv:
         amin = c3.number_input("Clear-peak min H/V", 1.0, 10.0, 2.0, key="h_amin")
         mincur = c4.number_input("Min curves per frequency", 1, 20, 3, key="h_mincur")
         if mode.startswith("Ambient"):
-            c1, c2, c3 = st.columns(3)
+            c1, c2 = st.columns(2)
             win = c1.number_input("Window length (s)", 10.0, 600.0, 100.0, key="h_win")
             ovl = c2.slider("Overlap", 0.0, 0.9, 0.5, key="h_ovl")
-            trans = c3.number_input("Anti-trigger: reject if 1-s RMS > × median", 1.5, 20.0, 3.0, key="h_trans")
+            at_cfg = anti_trigger_inputs("h")
             show_pw = st.checkbox("Also show H/V from averaged spectral powers √(⟨H²⟩/⟨V²⟩) (Albarello & Lunedei "
                                   "2013)", True, key="show_pw",
                                   help="Ratio of the window-averaged horizontal and vertical powers instead of the "
@@ -719,7 +752,9 @@ with tab_hv:
              ", zero-padded FFT" if cfg.fft_pad else "")
     show_pw = mode.startswith("Ambient") and st.session_state.get("show_pw", True)
     if mode.startswith("Ambient"):
-        cfg.noise_win_s, cfg.noise_overlap, cfg.transient_max = win, ovl, trans
+        cfg.noise_win_s, cfg.noise_overlap = win, ovl
+        for k, v in at_cfg.items():
+            setattr(cfg, k, v)
     else:
         cfg.eq_windows, cfg.snr_min, cfg.p_pad_s = {"S": s_len, "S_coda": None}, snr, p_pad
 
@@ -734,7 +769,49 @@ with tab_hv:
             curves += c
             per_sta.setdefault(records[i].station or "station", []).extend(c)
             n_rej += nr
-        st.caption(f"{len(curves)} windows of {cfg.noise_win_s:g} s; {n_rej} rejected by the anti-trigger.")
+        at_txt = {"stalta": f"STA/LTA {cfg.sta_s:g}/{cfg.lta_s:g} s within {cfg.stalta_min:g}–{cfg.stalta_max:g}"
+                  + (f", filtered {cfg.stalta_band[0]:g}–{cfg.stalta_band[1]:g} Hz" if cfg.stalta_band else ""),
+                  "rms": f"1-s RMS ≤ {cfg.transient_max:g} × median", "none": "no anti-trigger"}[cfg.anti_trigger]
+        lost = (f"{n_rej} fixed-grid windows would have contained a transient" if cfg.anti_trigger == "stalta"
+                else f"{n_rej} rejected")
+        st.caption(f"{len(curves)} windows of {cfg.noise_win_s:g} s ({at_txt}); {lost}.")
+        if cfg.anti_trigger != "none" and use:
+            with st.expander("Anti-trigger: where the windows are"):
+                j = st.selectbox("Record", use, format_func=lambda i: labels[i], key="at_rec")
+                fs_j = records[j].fs
+                starts_j, nw_j, _ = noise_window_starts(proc[j], fs_j, cfg)
+                fig_at = go.Figure()
+                if cfg.anti_trigger == "stalta":
+                    n_j = len(proc[j]["Z"])
+                    bad_j, rat_j = stalta_bad(proc[j], fs_j, 0, n_j, cfg)
+                    R = np.vstack([rat_j[c] for c in rat_j])
+                    blk = max(1, int(fs_j * 0.5))
+                    m = R.shape[1] // blk * blk
+                    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)
+                        hi_ = np.nanmax(np.nanmax(R[:, :m], axis=0).reshape(-1, blk), axis=1)
+                        lo_ = np.nanmin(np.nanmin(R[:, :m], axis=0).reshape(-1, blk), axis=1)
+                    tt = (np.arange(len(hi_)) + 0.5) * blk / fs_j
+                    fig_at.add_trace(go.Scatter(x=tt, y=hi_, name="highest STA/LTA of " + ", ".join(rat_j),
+                                                line=dict(color="#c0392b", width=1)))
+                    fig_at.add_trace(go.Scatter(x=tt, y=lo_, name="lowest", line=dict(color="#2c7fb8", width=1)))
+                    for yv in (cfg.stalta_min, cfg.stalta_max):
+                        fig_at.add_hline(y=yv, line=dict(color="black", dash="dash", width=1))
+                    fig_at.update_yaxes(type="log", title="STA/LTA")
+                    st.caption(f"{100 * bad_j.mean():.1f} % of the samples are outside the limits (incl. the first "
+                               f"{cfg.lta_s:g} s without a full LTA). Shaded: the {len(starts_j)} windows used.")
+                else:
+                    z = np.asarray(proc[j]["Z"], float)
+                    dec = max(1, len(z) // 20000)
+                    fig_at.add_trace(go.Scatter(x=np.arange(0, len(z), dec) / fs_j, y=z[::dec], name="Z",
+                                                line=dict(color="gray", width=1)))
+                    st.caption(f"Shaded: the {len(starts_j)} windows that passed the 1-s RMS check.")
+                for k, s0 in enumerate(starts_j):
+                    fig_at.add_vrect(x0=s0 / fs_j, x1=(s0 + nw_j) / fs_j, fillcolor="#2ca25f",
+                                     opacity=0.12 if k % 2 else 0.2, line_width=0)
+                fig_at.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), xaxis_title="time (s)",
+                                     legend=dict(orientation="h", y=1.12))
+                st.plotly_chart(fig_at, width="stretch")
         if curves:
             results["MHVSR"] = (site_stats(curves, cfg.noise_win_s, cfg), cfg.noise_win_s)
     else:
@@ -1195,7 +1272,7 @@ with tab_diff:
     df_win = c1.number_input("Window length (s)", 10.0, 600.0, 100.0, key="df_win")
     df_ovl = c2.slider("Overlap", 0.0, 0.9, 0.5, key="df_ovl")
     df_b = c3.number_input("Konno–Ohmachi b", 5.0, 100.0, 20.0, key="df_b")
-    df_trans = c4.number_input("Anti-trigger: reject if 1-s RMS > × median", 1.5, 20.0, 3.0, key="df_trans")
+    df_at = anti_trigger_inputs("df", with_filter=False)
     c1, c2, c3, c4 = st.columns(4)
     df_fmin = c1.number_input("f min (Hz)", 0.01, 5.0, 0.1, key="df_fmin")
     df_fmax = c2.number_input("f max (Hz)", 1.0, 100.0, 25.0, key="df_fmax")
@@ -1204,8 +1281,7 @@ with tab_diff:
     df_use = st.multiselect("Records to use (their windows are pooled: one site)", range(len(records)),
                             default=list(range(len(records))), format_func=lambda i: labels[i], key="df_use")
     df_cfg = HVSRConfig(ko_b=df_b, f_min=df_fmin, f_max=min(df_fmax, 0.45 * min(r.fs for r in records)),
-                        peak_fmin=df_pmin, peak_fmax=df_pmax, noise_win_s=df_win, noise_overlap=df_ovl,
-                        transient_max=df_trans)
+                        peak_fmin=df_pmin, peak_fmax=df_pmax, noise_win_s=df_win, noise_overlap=df_ovl, **df_at)
     dres = diffuse_cached(tuple(proc[i] for i in df_use), tuple(records[i].fs for i in df_use), df_cfg,
                           (tuple(labels[i] for i in df_use), repr(df_cfg), calib, do_detrend, band, despike)) \
         if df_use else None
@@ -1504,6 +1580,10 @@ with tab_about:
 factor); SESAME ASCII (SAF); PEER .AT2 (g, converted to m/s²; horizontals rotated to north and east); TSPAIR; text.
 
 **Method (default settings)**
+- Ambient-noise windows (100 s, 50 % overlap) are chosen with the STA/LTA anti-trigger of SESAME (2004), as in
+  Geopsy: the ratio of the 1-s and 30-s trailing averages of the absolute amplitude must stay within 0.2–2.5 on E,
+  N and Z (optionally on a band-pass filtered copy); windows are placed in the clean stretches. Alternatives: a
+  1-s RMS burst check on fixed windows, or none.
 - Spectra: 5 % Tukey taper, FFT, Konno & Ohmachi (1998) smoothing with b = 20, applied from the FFT bins
   to a log-spaced grid of 250 frequencies (0.05–25 Hz).
 - Horizontal component (definitions of Albarello & Lunedei 2013): geometric mean √(E·N) by default; arithmetic

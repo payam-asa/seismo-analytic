@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- STA/LTA anti-trigger for ambient noise (SESAME 2004, as Geopsy), now the default in the HVSR and
+  diffuse-field tabs: trailing STA/LTA of the absolute amplitude (default 1 s / 30 s) must stay within
+  0.2–2.5 on E, N and Z, optionally computed on a band-pass filtered copy; windows are placed in the clean
+  stretches (`hvsr.stalta_ratio`, `stalta_bad`, `stalta_windows`, `noise_window_starts`; `HVSRConfig.anti_trigger`,
+  `sta_s`, `lta_s`, `stalta_min`, `stalta_max`, `stalta_band`). Unlike the 1-s RMS check, it also finds
+  drop-outs. The 1-s RMS check and "none" remain as options. New plot "Anti-trigger: where the windows are".
+  Library default is now "stalta"; `scripts/validate_station.py` keeps "rms" to match the z05 notebook.
+- Corrected: Geopsy 3 combines the horizontal spectra before smoothing (like hvsrpy), not after.
 - Validation on open, real data: `scripts/validate_centreport.py` compares Seismo Analytic with hvsrpy 2.1 on three
   CentrePort (Wellington) ambient-noise records of Cox & Vantassel (2018), downloaded at run time and checked by
   SHA-256. `validation/README.md` rewritten with both data sets.
