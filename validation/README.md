@@ -71,4 +71,31 @@ padding**, and the **default**.
   records, against a true value of 1; combine → smooth gives 0.93–0.95. Albarello & Lunedei (2013, GJI 194,
   936–951) discuss related biases of H/V estimators. On CentrePort both orders give the same f0.
 
-Next: Geopsy on the same CentrePort records, and earthquake H/V inversion against measured Vs profiles (KiK-net).
+## Geopsy (prepared, waiting for the Geopsy results)
+
+`python scripts/validate_centreport.py --geopsy DIR` compares Seismo Analytic with Geopsy `.hv` results of the
+same three records (Geopsy settings and file naming in the script's docstring). Geopsy 3 combines the horizontal
+spectra before smoothing, like hvsrpy; Seismo Analytic is run with that order and with its default order. Geopsy's
+5 % cosine taper equals a 10 % Tukey taper here. The app's HVSR tab can overlay any `.hv` file
+("Reference curves to overlay").
+
+## KiK-net: inverted Vs30 against PS logging (prepared, waiting for NIED data)
+
+`scripts/validate_kiknet.py` inverts EHVSR curves of KiK-net stations (≥ 3 events each) and compares the Vs30
+range with the Vs30 of each station's PS-logging profile; it also compares f0 with the theoretical H/V of the
+logged profile. NIED waveform files stay outside this repository (their terms forbid redistribution).
+
+Two findings from the synthetic self-test (`--synthetic N`, stations with known profiles written as NIED files):
+
+1. **The forward model must be smoothed like the data.** Comparing a Konno–Ohmachi-smoothed observed curve with
+   an unsmoothed model peak made the inversion lower the impedance contrast and overestimate Vs30 (factor ~2 on
+   the synthetic stations). The inversion now smooths the model with the observed curve's b (`InvConfig.ko_b`,
+   set automatically in the app).
+2. **A surface H/V curve cannot fix the absolute velocities.** Scaling every thickness and velocity by the same
+   factor leaves f0 = Vs/4H, the impedance ratios and hence the whole surface H/V unchanged (unit test
+   `test_surface_hv_is_scale_invariant_but_borehole_is_not`). With wide search limits the surface-only inversion
+   gave Vs30 1.7× too high with a narrow, wrong range; Vs30 from surface H/V alone reflects the search limits.
+   KiK-net's borehole sensor at a known depth breaks this: inverting the surface and borehole H/V **jointly**
+   (`--sensor joint`, `run_inversion(..., extra=[...])`) recovered Vs30 within 0–9 % on four synthetic stations
+   (NEHRP class right at 4/4; f0 within 6.5 %). The P16–P84 ranges are narrower than the actual errors: the
+   acceptance rule gives conditional ranges, not full uncertainties.

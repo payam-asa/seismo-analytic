@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- K-NET / KiK-net files now load: channels NS/EW/UD (K-NET) and NS1/EW1/UD1 (KiK-net borehole) /
+  NS2/EW2/UD2 (surface) were not recognised before. KiK-net surface and borehole sensors become separate records
+  (`Record.position`), data are converted to m/s² with the file's scale factor, and the event/station header is
+  kept in `Record.meta`.
+- Inversion: the forward model is now smoothed with the observed curve's Konno–Ohmachi b before the misfit
+  (`InvConfig.ko_b`, `inversion.model_hv`; app: "Smoothing of the observed curve", default from the source tab).
+  Without it the smoothed observed peak was fitted by an unsmoothed model peak and Vs30 came out too high.
+- Inversion: joint fit of several curves of one site (`run_inversion(..., extra=[...])`), e.g. surface and
+  borehole H/V; the app's inversion caption now explains that surface H/V alone does not fix absolute velocities.
+- Geopsy `.hv` reader (`hvsr.read_geopsy_hv`, also plain CSV curves) and `hvsr.compare_curves`; HVSR tab
+  "Reference curves to overlay" with a difference table; `scripts/validate_centreport.py --geopsy DIR`.
+- `seismoanalytic/kiknet.py` (PS-log reader, Vs30 from a profile, wide search limits, synthetic NIED writer) and
+  `scripts/validate_kiknet.py` (surface / borehole / joint, f0 and Vs30 against PS logging, figures,
+  `--synthetic N` self-test). `.gitignore` excludes NIED waveform files.
 - STA/LTA anti-trigger for ambient noise (SESAME 2004, as Geopsy), now the default in the HVSR and
   diffuse-field tabs: trailing STA/LTA of the absolute amplitude (default 1 s / 30 s) must stay within
   0.2–2.5 on E, N and Z, optionally computed on a band-pass filtered copy; windows are placed in the clean

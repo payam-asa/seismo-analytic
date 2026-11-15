@@ -12,3 +12,17 @@ scripts/_*.png
 # local backups and unrelated files
 *.bak*
 *.zip
+
+# NIED K-NET / KiK-net waveform files must not be redistributed (NIED terms of use)
+*.EW
+*.NS
+*.UD
+*.EW1
+*.NS1
+*.UD1
+*.EW2
+*.NS2
+*.UD2
+*.ew*
+*.ns*
+*.ud*

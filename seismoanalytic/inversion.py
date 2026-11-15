@@ -18,6 +18,7 @@ Misfit: weighted RMS over frequency of (ln HV_obs - ln HV_mod) / sigma_ln (floor
 from __future__ import annotations
 
 import copy
+from functools import lru_cache
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -80,6 +81,9 @@ class InvConfig:
     nu_range: tuple = (0.20, 0.45)
     force_increasing_vs: bool = False
     sensor_z: float = 0.0          # sensor depth (m); 0 = surface. A borehole sensor sees down-going waves too.
+    ko_b: float = 0.0              # Konno-Ohmachi b with which the OBSERVED curve was smoothed; > 0 smooths the
+    #                                forward model the same way before the misfit (else peaks are compared with
+    #                                smoothed peaks: the inversion then lowers the impedance contrast, Vs30 too high)
     seed: int = 0
 
     @property
@@ -136,6 +140,31 @@ def forward_hv(m: dict, f, cfg: InvConfig) -> np.ndarray:
     return np.sqrt(m["vp"][:, -1] / m["vs"][:, -1])[:, None] * tf_s / tf_p
 
 
+@lru_cache(maxsize=16)
+def _ko_operator(f_key: tuple, b: float, per_decade: int = 80, ext: float = 1.8):
+    """Konno-Ohmachi smoothing of a function sampled on a fine log grid onto the frequencies f_key. The observed
+    spectra are smoothed over linearly spaced FFT bins, so each fine log-grid point is weighted by its frequency
+    (bin density) as well as by the KO window [sin(b log10(f/fc)) / (b log10(f/fc))]^4."""
+    f = np.asarray(f_key, float)
+    n = int(np.ceil(per_decade * np.log10(f.max() * ext / (f.min() / ext)))) + 1
+    ff = np.geomspace(f.min() / ext, f.max() * ext, n)
+    x = b * np.log10(ff[None, :] / f[:, None])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        W = np.where(np.abs(x) < 1e-9, 1.0, (np.sin(x) / x) ** 4) * ff[None, :]
+    return ff, W / W.sum(axis=1, keepdims=True)
+
+
+def model_hv(m: dict, f, cfg: InvConfig) -> np.ndarray:
+    """Forward H/V as it would be OBSERVED: forward_hv() smoothed with the observed curve's Konno-Ohmachi b
+    (cfg.ko_b > 0), assuming a source spectrum that is smooth within the smoothing window (then the ratio of
+    smoothed spectra equals the smoothed ratio)."""
+    f = np.asarray(f, float)
+    if not cfg.ko_b or cfg.ko_b <= 0:
+        return forward_hv(m, f, cfg)
+    ff, W = _ko_operator(tuple(np.round(f, 10)), float(cfg.ko_b))
+    return forward_hv(m, ff, cfg) @ W.T
+
+
 def vs30_of(h: np.ndarray, vs: np.ndarray) -> np.ndarray:
     """Time-averaged Vs over the top 30 m (the half-space fills whatever is left)."""
     h = np.atleast_2d(h)
@@ -152,7 +181,7 @@ def evaluate(U, f, ln_obs, w, wt, cfg: InvConfig, chunk: int = 10000) -> np.ndar
     for k in range(0, len(U), chunk):
         m = unpack(U[k:k + chunk], cfg)
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            r = (np.log(forward_hv(m, f, cfg)) - ln_obs[None, :]) * w[None, :]
+            r = (np.log(model_hv(m, f, cfg)) - ln_obs[None, :]) * w[None, :]
         mis = np.sqrt((wt[None, :] * r ** 2).sum(axis=1) / wt.sum())
         if cfg.force_increasing_vs:
             mis[(np.diff(m["vs"], axis=1) < 0).any(axis=1)] = np.inf
@@ -167,16 +196,42 @@ def accepted_set(mis: np.ndarray, cfg: InvConfig) -> np.ndarray:
     return order[:max(int((mis <= thr).sum()), cfg.min_accept)]
 
 
-def invert(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig, progress=None):
-    """Random search + neighbourhood refinement. Returns all evaluated unit-cube models and their misfits.
-    progress: optional callable(fraction) for a progress bar."""
+def _observation(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig) -> tuple:
     f, hv_obs = np.asarray(f, float), np.asarray(hv_obs, float)
-    rng = np.random.default_rng(cfg.seed)
-    ln_obs = np.log(hv_obs)
     w = 1.0 / np.maximum(np.nan_to_num(np.asarray(sigma_ln, float), nan=cfg.sigma_floor), cfg.sigma_floor)
     wt = np.where((f >= f0 / 2) & (f <= 2 * f0), cfg.peak_weight, 1.0)
+    return f, np.log(hv_obs), w, wt
+
+
+def _joint_misfit(U, obs: list, cfgs: list) -> np.ndarray:
+    """Misfit over several curves (e.g. surface and borehole H/V of one site): the weighted RMS over all their
+    frequencies together, each curve with its own sensor depth and smoothing (its InvConfig)."""
+    num, den = 0.0, 0.0
+    for (f, ln_obs, w, wt), c in zip(obs, cfgs):
+        m_ = evaluate(U, f, ln_obs, w, wt, c)
+        num = num + m_ ** 2 * wt.sum()
+        den += wt.sum()
+    return np.sqrt(num / den)
+
+
+def invert(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra: list | None = None):
+    """Random search + neighbourhood refinement. Returns all evaluated unit-cube models and their misfits.
+    progress: optional callable(fraction) for a progress bar.
+    extra: further curves of the same site fitted jointly, as a list of (f, hv, sigma_ln, f0, InvConfig) - e.g.
+    the borehole H/V of a KiK-net station with its sensor depth. A borehole curve fixes absolute velocities: a
+    surface H/V alone is unchanged when all thicknesses and velocities are scaled by the same factor."""
+    rng = np.random.default_rng(cfg.seed)
+    obs = [_observation(f, hv_obs, sigma_ln, f0, cfg)]
+    cfgs = [cfg]
+    for fx, hx, sx, f0x, cx in extra or []:
+        obs.append(_observation(fx, hx, sx, f0x, cx))
+        cfgs.append(cx)
+    if len(obs) == 1:
+        fun = lambda U_: evaluate(U_, *obs[0], cfg)  # noqa: E731
+    else:
+        fun = lambda U_: _joint_misfit(U_, obs, cfgs)  # noqa: E731
     U = rng.random((cfg.n_random, N_PAR))
-    allU, allM = [U], [evaluate(U, f, ln_obs, w, wt, cfg)]
+    allU, allM = [U], [fun(U)]
     for it, step in enumerate(np.geomspace(cfg.step0, cfg.step1, cfg.n_iter)):
         if progress:
             progress((it + 1) / (cfg.n_iter + 1))
@@ -189,18 +244,23 @@ def invert(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig, progress=None):
         kids = np.repeat(par, cfg.n_child, axis=0) + rng.normal(0, step, (len(par) * cfg.n_child, N_PAR))
         kids = np.clip(1 - np.abs(1 - np.abs(kids)), 0, 1)   # reflect back into [0, 1]
         allU.append(kids)
-        allM.append(evaluate(kids, f, ln_obs, w, wt, cfg))
+        allM.append(fun(kids))
     if progress:
         progress(1.0)
     return np.concatenate(allU), np.concatenate(allM)
 
 
-def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None) -> dict:
+def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra: list | None = None) -> dict:
     """Invert the curve inside [fit_fmin, fit_fmax] and summarise. Returns models (accepted, best first), misfits,
-    Vs30 percentiles, NEHRP classes, best-model f0 and the fitted band."""
+    Vs30 percentiles, NEHRP classes, best-model f0 and the fitted band. extra: curves fitted jointly, see invert()."""
     f, hv, sigma_ln = (np.asarray(x, float) for x in (f, hv, sigma_ln))
     sel = np.isfinite(hv) & (hv > 0) & (f >= cfg.fit_fmin) & (f <= cfg.fit_fmax)
-    U, mis = invert(f[sel], hv[sel], sigma_ln[sel], f0, cfg, progress)
+    ex = []
+    for fx, hx, sx, f0x, cx in extra or []:
+        fx, hx, sx = (np.asarray(x, float) for x in (fx, hx, sx))
+        k = np.isfinite(hx) & (hx > 0) & (fx >= cx.fit_fmin) & (fx <= cx.fit_fmax)
+        ex.append((fx[k], hx[k], sx[k], f0x, cx))
+    U, mis = invert(f[sel], hv[sel], sigma_ln[sel], f0, cfg, progress, ex)
     acc = accepted_set(mis, cfg)
     models = unpack(U, cfg)
     vs30 = vs30_of(models["h"], models["vs"])
@@ -208,7 +268,7 @@ def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None) -> 
     p = np.percentile(v_acc, [5, 16, 50, 84, 95])
     best = acc[0]
     with np.errstate(over="ignore", invalid="ignore"):
-        hv_best = forward_hv({k: v[[best]] for k, v in models.items()}, f[sel], cfg)[0]
+        hv_best = model_hv({k: v[[best]] for k, v in models.items()}, f[sel], cfg)[0]
     f0_mod = float(f[sel][np.argmax(hv_best)])
     classes = sorted({nehrp(v) for v in v_acc}, key="EDCBA".index)
     share = {c: float(np.mean([nehrp(v) == c for v in v_acc])) for c in classes}

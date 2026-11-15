@@ -25,6 +25,8 @@ class Record:
     source: list = field(default_factory=list)   # file names
     t0: str = ""                    # full UTC start time (ISO), empty for text files without one
     units: str = ""                 # "" = counts (the sidebar calibration applies); else physical units of the data
+    position: str = ""              # "surface" / "borehole" for KiK-net (both sensors share the station code)
+    meta: dict = field(default_factory=dict)     # event and station header values (K-NET / KiK-net)
 
     @property
     def n(self) -> int:
@@ -36,11 +38,39 @@ class Record:
 
     @property
     def label(self) -> str:
-        return f"{self.station} {self.prefix} {self.starttime}".strip()
+        return f"{self.station} {self.prefix} {self.position} {self.starttime}".replace("  ", " ").strip()
+
+
+# K-NET / KiK-net (NIED) ASCII files as read by ObsPy: channel NS, EW, UD (K-NET); NS1/EW1/UD1 = KiK-net borehole,
+# NS2/EW2/UD2 = KiK-net surface sensor.
+NIED_COMP = {"NS": "N", "EW": "E", "UD": "Z"}
+NIED_POSITION = {"": "", "1": "borehole", "2": "surface"}
+
+
+def _nied(channel: str):
+    """(component, position) for a K-NET / KiK-net channel name, else None."""
+    ch = (channel or "").upper()
+    if ch[:2] in NIED_COMP and ch[2:] in NIED_POSITION:
+        return NIED_COMP[ch[:2]], NIED_POSITION[ch[2:]]
+    return None
 
 
 def _component(channel: str) -> str | None:
+    nied = _nied(channel)
+    if nied:
+        return nied[0]
     return COMP_ALIASES.get(channel[-1:].upper()) if channel else None
+
+
+def _nied_meta(stats) -> dict:
+    """Event and station values from the header of a K-NET / KiK-net file (times in UTC)."""
+    k = getattr(stats, "knet", None) or {}
+    out = {key: k.get(src) for key, src in (("ev_lat", "evla"), ("ev_lon", "evlo"), ("ev_depth_km", "evdp"),
+                                             ("mag", "mag"), ("sta_lat", "stla"), ("sta_lon", "stlo"),
+                                             ("sta_height_m", "stel"))}
+    if k.get("evot") is not None:
+        out["origin"] = str(k["evot"])
+    return {a: b for a, b in out.items() if b is not None}
 
 
 def records_from_traces(traces, tolerance_s: float = 30.0) -> list[Record]:
@@ -51,7 +81,8 @@ def records_from_traces(traces, tolerance_s: float = 30.0) -> list[Record]:
         comp = _component(st.channel)
         if comp is None:
             continue
-        key = (st.station, st.channel[:2])
+        nied = _nied(st.channel)
+        key = (st.station, "HN", nied[1]) if nied else (st.station, st.channel[:2], "")
         placed = False
         for g in groups.setdefault(key, []):
             if comp not in g and abs(st.starttime - next(iter(g.values())).stats.starttime) <= tolerance_s:
@@ -61,7 +92,7 @@ def records_from_traces(traces, tolerance_s: float = 30.0) -> list[Record]:
         if not placed:
             groups[key].append({comp: tr})
     out = []
-    for (sta, pref), glist in groups.items():
+    for (sta, pref, position), glist in groups.items():
         for g in glist:
             if set(g) != {"E", "N", "Z"}:
                 continue
@@ -73,12 +104,19 @@ def records_from_traces(traces, tolerance_s: float = 30.0) -> list[Record]:
             if t1 <= t0:
                 continue
             data = {}
+            is_nied = _nied(g["Z"].stats.channel) is not None
             for c in "ENZ":
                 tr = g[c].copy().trim(t0, t1, nearest_sample=True)
-                data[c] = tr.data.astype(np.float64)
+                x = tr.data.astype(np.float64)
+                if is_nied:                      # NIED files: counts × scale factor (ObsPy's calib) = m/s²; the
+                    #                                  offset is removed with the mean of the first 10 s (pre-event)
+                    x = (x - x[:max(1, int(10 * fs))].mean()) * float(tr.stats.calib)
+                data[c] = x
             n = min(len(v) for v in data.values())
             data = {c: v[:n] for c, v in data.items()}
-            out.append(Record(data, fs, sta, pref, str(t0)[:19], [getattr(g[c].stats, "_file", "") for c in "ENZ"], str(t0)))
+            out.append(Record(data, fs, sta, pref, str(t0)[:19], [getattr(g[c].stats, "_file", "") for c in "ENZ"],
+                              str(t0), "m/s²" if is_nied else "", position,
+                              _nied_meta(g["Z"].stats) if is_nied else {}))
     return out
 
 

@@ -1,0 +1,133 @@
+"""KiK-net helpers for the borehole validation (scripts/validate_kiknet.py): measured Vs profiles (PS logging),
+Vs30 from a profile, wide search limits, and a writer of NIED ASCII files for synthetic tests.
+
+KiK-net (NIED) stations have a surface and a borehole accelerometer; ObsPy reads their ASCII files with channels
+NS2/EW2/UD2 (surface) and NS1/EW1/UD1 (borehole) and seismoanalytic.io groups them into separate records
+(Record.position "surface" / "borehole", acceleration in m/s²).
+
+NIED's terms of use forbid redistributing their waveform files: keep them outside this repository.
+"""
+from __future__ import annotations
+
+import io as _io
+import re
+
+import numpy as np
+import pandas as pd
+
+# Search limits for Japanese KiK-net sites, independent of the Thai Table 1 (Pornsopin et al. 2024): typically a
+# few to tens of metres of soil over weathered rock and rock. Three layers over a half-space, as in inversion.py.
+WIDE_BOUNDS = {"h": [(2, 20), (5, 50), (10, 150)],
+               "vs": [(80, 600), (150, 1200), (250, 2500), (500, 3500)],
+               "rho": [(1500, 2100), (1600, 2300), (1800, 2600), (2000, 2800)]}
+
+_TOP = re.compile(r"top|from|upper|depth_?1|z_?top", re.I)
+_BOT = re.compile(r"bot|to\b|lower|depth_?2|z_?bot", re.I)
+_DEPTH = re.compile(r"depth|^z\b|^z_|\bgl\b|\(m\)", re.I)
+_VS = re.compile(r"^\s*vs|s[-_ ]?wave|vs\s*\(|shear", re.I)
+_VP = re.compile(r"^\s*vp|p[-_ ]?wave|vp\s*\(", re.I)
+
+
+def read_ps_log(text: str, name: str = "") -> pd.DataFrame:
+    """Measured layered profile -> DataFrame(top_m, bottom_m, vs_m_s[, vp_m_s]).
+
+    Accepts CSV / tab / space separated tables with a header row naming the columns, e.g.
+      top_m, bottom_m, vs_m_s, vp_m_s          (layers)
+      depth_m, vs_m_s                           (depth of the BOTTOM of each layer; first layer starts at 0)
+    Column names are matched loosely (top/bottom/depth, Vs/S-wave, Vp/P-wave). Lines starting with '#' are
+    comments. A first depth of 0 in a single depth column is read as layer tops instead. Velocities in km/s
+    (all < 10) are converted to m/s.
+    """
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    if not lines:
+        raise ValueError(f"{name}: empty profile file")
+    sep = "," if "," in lines[0] else ("\t" if "\t" in lines[0] else r"\s+")
+    df = pd.read_csv(_io.StringIO("\n".join(lines)), sep=sep, engine="python")
+    cols = list(df.columns)
+    pick = lambda rx, excl=(): next((c for c in cols if rx.search(str(c)) and c not in excl), None)  # noqa: E731
+    vs_c = pick(_VS)
+    vp_c = pick(_VP, (vs_c,))
+    top_c = pick(_TOP)
+    bot_c = pick(_BOT, (top_c,))
+    dep_c = pick(_DEPTH, (top_c, bot_c, vs_c, vp_c))
+    if vs_c is None:
+        raise ValueError(f"{name}: no Vs column found in {cols}")
+    vs = pd.to_numeric(df[vs_c], errors="coerce").to_numpy(float)
+    vp = pd.to_numeric(df[vp_c], errors="coerce").to_numpy(float) if vp_c is not None else None
+    if top_c is not None and bot_c is not None:
+        top = pd.to_numeric(df[top_c], errors="coerce").to_numpy(float)
+        bot = pd.to_numeric(df[bot_c], errors="coerce").to_numpy(float)
+    elif dep_c is not None or top_c is not None or bot_c is not None:
+        d = pd.to_numeric(df[dep_c or top_c or bot_c], errors="coerce").to_numpy(float)
+        if d[0] == 0 or (top_c is not None and bot_c is None):            # layer tops
+            top, bot = d, np.append(d[1:], np.nan)
+        else:                                                           # layer bottoms
+            top, bot = np.concatenate([[0.0], d[:-1]]), d
+    else:
+        raise ValueError(f"{name}: no depth column found in {cols}")
+    ok = np.isfinite(top) & np.isfinite(vs) & (vs > 0)
+    top, bot, vs = top[ok], bot[ok], vs[ok]
+    vp = vp[ok] if vp is not None else None
+    if np.nanmax(vs) < 10:                                              # km/s
+        vs = vs * 1000
+        vp = vp * 1000 if vp is not None and np.nanmax(vp) < 20 else vp
+    out = pd.DataFrame({"top_m": top, "bottom_m": bot, "vs_m_s": vs})
+    if vp is not None:
+        out["vp_m_s"] = vp
+    out = out.sort_values("top_m").reset_index(drop=True)
+    if out["top_m"].iloc[0] > 0.5:
+        raise ValueError(f"{name}: the profile starts at {out['top_m'].iloc[0]:g} m, not at the surface")
+    return out
+
+
+def vs30_from_profile(prof: pd.DataFrame, z: float = 30.0) -> tuple[float, bool, float]:
+    """Time-averaged Vs over the top z m: z / sum(h_i / Vs_i). Returns (Vs30, extrapolated, depth covered); when
+    the profile ends above z m, its deepest velocity is extended down to z (extrapolated = True)."""
+    top = prof["top_m"].to_numpy(float)
+    bot = prof["bottom_m"].to_numpy(float).copy()
+    vs = prof["vs_m_s"].to_numpy(float)
+    covered = float(np.nanmax(np.where(np.isfinite(bot), bot, top)))
+    bot[~np.isfinite(bot)] = np.inf                                     # last layer = half-space
+    extrap = covered < z and np.isfinite(prof["bottom_m"].to_numpy(float)[-1])
+    if extrap:
+        bot[-1] = np.inf
+    thk = np.clip(np.minimum(bot, z) - np.minimum(top, z), 0, None)
+    return float(z / np.sum(thk / vs)), bool(extrap), covered
+
+
+def profile_steps(prof: pd.DataFrame, zmax: float):
+    """(depth, Vs) arrays of a step plot down to zmax."""
+    zs, vs = [], []
+    for t, b, v in zip(prof["top_m"], prof["bottom_m"], prof["vs_m_s"]):
+        b = zmax if not np.isfinite(b) else min(b, zmax)
+        if t >= zmax:
+            break
+        zs += [t, b]
+        vs += [v, v]
+    if zs and zs[-1] < zmax:
+        zs.append(zmax)
+        vs.append(vs[-1])
+    return np.array(zs), np.array(vs)
+
+
+# ---------------------------------------------------------------- synthetic NIED ASCII files (tests and demos)
+def write_nied_ascii(path, acc_m_s2: np.ndarray, fs: float, direction: int, station: str, sta_lat: float,
+                     sta_lon: float, record_time_jst: str, origin_time_jst: str, ev_lat: float, ev_lon: float,
+                     ev_depth_km: float, mag: float, scale=(3920, 6182761)) -> None:
+    """Write one K-NET/KiK-net ASCII file in NIED's layout. direction: 1-3 borehole NS/EW/UD, 4-6 surface.
+    Times are Japan Standard Time strings 'YYYY/MM/DD hh:mm:ss'; NIED's 15-s logger delay is included, i.e. the
+    first sample is 15 s before `record_time_jst`. For SYNTHETIC files only."""
+    num, den = scale
+    counts = np.round(np.asarray(acc_m_s2) * 100.0 / (num / den)).astype(int)        # m/s² -> gal -> counts
+    hdr = [("Origin Time", origin_time_jst), ("Lat.", f"{ev_lat:.3f}"), ("Long.", f"{ev_lon:.3f}"),
+           ("Depth. (km)", f"{ev_depth_km:g}"), ("Mag.", f"{mag:.1f}"), ("Station Code", station),
+           ("Station Lat.", f"{sta_lat:.4f}"), ("Station Long.", f"{sta_lon:.4f}"), ("Station Height(m)", "100"),
+           ("Record Time", record_time_jst), ("Sampling Freq(Hz)", f"{int(fs)}Hz"),
+           ("Duration Time(s)", f"{len(counts) / fs:g}"), ("Dir.", str(direction)),
+           ("Scale Factor", f"{num}(gal)/{den}"), ("Max. Acc. (gal)", f"{np.abs(acc_m_s2).max() * 100:.3f}"),
+           ("Last Correction", record_time_jst), ("Memo.", "")]
+    lines = [f"{k:<18}{v}" for k, v in hdr]
+    for i in range(0, len(counts), 8):
+        lines.append("".join(f"{c:9d}" for c in counts[i:i + 8]))
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines) + "\n")

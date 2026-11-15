@@ -11,12 +11,20 @@ scripts/validate_hvsrpy.py and compared (f0, A0, mean curve, window f0 statistic
     pip install hvsrpy ipython matplotlib
     python scripts/validate_centreport.py              # writes validation/centreport_comparison.csv and .png
     python scripts/validate_centreport.py --data DIR   # use files you already have (same names)
+    python scripts/validate_centreport.py --geopsy DIR # also compare with Geopsy .hv results (see below)
+
+Geopsy comparison (--geopsy DIR): run Geopsy's H/V tool on each of the three files with: window length exactly
+100 s, no overlap, anti-triggering off, cosine taper 5 % (= 10 % Tukey here), Konno-Ohmachi 40, horizontal
+"Squared average", output 0.2-20 Hz, log scale, 200 samples; save the result of each file as an .hv file whose
+name contains C50, C150 or C300 (e.g. STN11_C150.hv) in DIR. Seismo Analytic is run with the same choices
+(quadratic mean = squared average, combined before smoothing, no window rejection) and both of its orders.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import os
+import re
 import sys
 import urllib.request
 
@@ -26,8 +34,11 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-from validate_hvsrpy import compare  # noqa: E402
+from dataclasses import replace  # noqa: E402
 
+from validate_hvsrpy import CFG, compare  # noqa: E402
+
+from seismoanalytic.hvsr import compare_curves, log_stats, mhvsr_curves, read_geopsy_hv  # noqa: E402
 from seismoanalytic.io import read_obspy_files  # noqa: E402
 
 COMMIT = "8c4f42c08250d2ad400a1a0adf4f4752ffec97c7"
@@ -64,14 +75,74 @@ def get_files(folder: str, download: bool) -> list[str]:
     return paths
 
 
+def geopsy_comparison(paths: list[str], geopsy_dir: str, out: str):
+    """Compare Seismo Analytic (Geopsy-like settings) with Geopsy .hv files; writes geopsy_comparison.csv/.png."""
+    import glob
+    hv_files = glob.glob(os.path.join(geopsy_dir, "*.hv")) + glob.glob(os.path.join(geopsy_dir, "*.HV"))
+    rows, panels = [], []
+    for p in paths:
+        tag = os.path.basename(p).split("_")[-1].replace(".miniseed", "")           # C50 / C150 / C300
+        match = [h for h in hv_files if re.search(rf"C0*{tag[1:]}(?![0-9])", os.path.basename(h), re.I)]
+        if not match:
+            print(f"no Geopsy .hv file for {tag} in {geopsy_dir} (name must contain {tag})")
+            continue
+        ref = read_geopsy_hv(open(match[0], encoding="utf-8", errors="replace").read(), os.path.basename(match[0]))
+        rec = read_obspy_files([p])[0]
+        curves_by = {}
+        for first, label in ((True, "Geopsy settings (combine → smooth)"), (False, "smooth → combine (default)")):
+            cfg = replace(CFG, h_combine="quadratic", combine_before_smoothing=first)
+            cv = np.array(mhvsr_curves(rec.data, rec.fs, cfg)[0])
+            mean = log_stats(cv, 1)[0]
+            c = compare_curves(CFG.grid, mean, ref, 0.3, 10.0)
+            rows.append(dict(record=f"STN11 {tag}", SA_setting=label, windows_SA=len(cv),
+                             windows_geopsy=ref["meta"].get("n_windows"), f0_SA=c.get("f0"),
+                             f0_geopsy=c.get("f0_ref"), f0_geopsy_header=ref["meta"].get("f0_average"),
+                             f0_diff_pct=c.get("f0_diff_pct"), A0_diff_pct=c.get("A0_diff_pct"),
+                             mean_curve_median_diff_pct=c.get("median_abs_diff_pct"),
+                             mean_curve_max_diff_pct=c.get("max_abs_diff_pct")))
+            curves_by[first] = mean
+        panels.append((tag, ref, curves_by))
+    if not rows:
+        return
+    df = pd.DataFrame(rows)
+    df.to_csv(os.path.join(out, "geopsy_comparison.csv"), index=False)
+    print(df.round(3).to_string(index=False))
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, axs = plt.subplots(1, len(panels), figsize=(4.4 * len(panels), 3.8), squeeze=False)
+    for ax, (tag, ref, cb) in zip(axs[0], panels):
+        ok = np.isfinite(ref["lo"]) & np.isfinite(ref["hi"])
+        if ok.any():
+            ax.fill_between(ref["freq"][ok], ref["lo"][ok], ref["hi"][ok], color="0.85", label="Geopsy ±1σ")
+        ax.plot(ref["freq"], ref["hv"], "k-", lw=2.5, label="Geopsy")
+        ax.plot(CFG.grid, cb[True], "r--", lw=1.6, label="SA, Geopsy settings")
+        ax.plot(CFG.grid, cb[False], color="tab:blue", lw=1.2, label="SA, default order")
+        ax.set_xscale("log")
+        ax.set_xlim(0.2, 20)
+        ax.set_title(f"CentrePort STN11 {tag}", fontsize=9)
+        ax.set_xlabel("Frequency (Hz)")
+    axs[0][0].set_ylabel("H/V")
+    axs[0][0].legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "geopsy_comparison.png"), dpi=150)
+    print(f"Wrote {out}/geopsy_comparison.csv and .png")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", default=None, help=f"folder with the three files (default: download to {CACHE})")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(HERE), "validation"))
+    ap.add_argument("--geopsy", default=None, help="folder with Geopsy .hv results of the three files")
+    ap.add_argument("--geopsy-only", action="store_true", help="skip the hvsrpy comparison")
     args = ap.parse_args()
     paths = get_files(args.data or CACHE, download=args.data is None)
     os.makedirs(args.out, exist_ok=True)
 
+    if args.geopsy:
+        geopsy_comparison(paths, args.geopsy, args.out)
+        if args.geopsy_only:
+            return
     rows, figs = [], []
     for p in paths:
         recs = read_obspy_files([p])

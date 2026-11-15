@@ -1,0 +1,133 @@
+"""KiK-net / K-NET reading, PS-log profiles, the Geopsy .hv reader, smoothing of the forward model and the joint
+surface + borehole inversion that fixes the velocity-scaling ambiguity of H/V."""
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from seismoanalytic.hvsr import compare_curves, read_geopsy_hv
+from seismoanalytic.inversion import InvConfig, forward_hv, model_hv, run_inversion
+from seismoanalytic.io import read_any, read_obspy_files
+from seismoanalytic.kiknet import read_ps_log, vs30_from_profile, write_nied_ascii
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+
+
+def _write_station(folder, kind="kik"):
+    rng = np.random.default_rng(0)
+    paths = []
+    exts = ["NS1", "EW1", "UD1", "NS2", "EW2", "UD2"] if kind == "kik" else ["NS", "EW", "UD"]
+    for k, ext in enumerate(exts):
+        p = os.path.join(folder, f"IBRH130307111446.{ext}")
+        amp = 0.01 * (2 if ext.endswith("2") else 1)
+        direction = k + 1 if kind == "kik" else {"NS": "N-S", "EW": "E-W", "UD": "U-D"}[ext]
+        write_nied_ascii(p, rng.standard_normal(4000) * amp, 100.0, direction, "IBRH13", 36.79, 140.57,
+                         "2013/03/07 11:14:46", "2013/03/07 11:14:20", 36.5, 141.0, 40, 5.1)
+        paths.append(p)
+    return paths
+
+
+def test_kiknet_surface_and_borehole_are_separate_records_in_m_s2(tmp_path):
+    paths = _write_station(str(tmp_path))
+    recs = sorted(read_obspy_files(paths), key=lambda r: r.position)
+    assert [r.position for r in recs] == ["borehole", "surface"]
+    for r, amp in zip(recs, (0.01, 0.02)):
+        assert r.units == "m/s²" and r.prefix == "HN" and set(r.data) == set("ENZ")
+        assert np.std(r.data["E"]) == pytest.approx(amp, rel=0.05)
+        assert r.meta["mag"] == 5.1 and r.meta["origin"].startswith("2013-03-07T02:14:20")   # JST -> UTC
+    assert len(read_any([(os.path.basename(p), open(p, "rb").read()) for p in paths])) == 2
+
+
+def test_knet_files_group_into_one_record(tmp_path):
+    paths = _write_station(str(tmp_path), "knet")
+    recs = read_obspy_files(paths)
+    assert len(recs) == 1 and recs[0].position == "" and recs[0].units == "m/s²"
+
+
+def test_ps_log_formats_and_vs30():
+    a = read_ps_log("top_m,bottom_m,vs_m_s,vp_m_s\n0,10,150,1500\n10,30,300,1700\n30,,600,2000\n")
+    assert vs30_from_profile(a)[0] == pytest.approx(30 / (10 / 150 + 20 / 300))
+    b = read_ps_log("# depth of layer bottoms\nDepth(m)\tVs(m/s)\n10\t150\n30\t300\n50\t600\n")
+    assert list(b["top_m"]) == [0, 10, 30] and vs30_from_profile(b)[0] == pytest.approx(30 / (10 / 150 + 20 / 300))
+    c = read_ps_log("depth_m vs_km_s\n0 0.15\n10 0.3\n")                      # tops, km/s
+    v, extrap, covered = vs30_from_profile(c)
+    assert c["vs_m_s"].iloc[0] == 150 and not extrap and v == pytest.approx(30 / (10 / 150 + 20 / 300))
+    d = read_ps_log("top_m,bottom_m,vs_m_s\n0,10,150\n10,20,300\n")              # ends at 20 m: extrapolated
+    assert vs30_from_profile(d)[1] is True
+    with pytest.raises(ValueError):
+        read_ps_log("a,b\n1,2\n")
+
+
+def test_geopsy_hv_reader_and_compare():
+    txt = ("# GEOPSY output version 1.1\n# Number of windows = 32\n# f0 from average\t0.7466\n"
+           "# f0 from windows\t0.74\t0.70\t0.78\n# Frequency\tAverage\tMin\tMax\n"
+           "0.2\t1.1\t0.9\t1.3\n0.75\t4.1\t3.2\t5.0\n10\t0.8\t0.6\t1.0\n")
+    r = read_geopsy_hv(txt, "a.hv")
+    assert r["meta"]["n_windows"] == 32 and r["meta"]["f0_average"] == 0.7466
+    assert r["meta"]["f0_windows"] == (0.74, 0.70, 0.78) and list(r["hv"]) == [1.1, 4.1, 0.8]
+    f = np.geomspace(0.2, 10, 40)
+    hv = 1.03 * np.exp(np.interp(np.log(f), np.log(r["freq"]), np.log(r["hv"])))
+    c = compare_curves(f, hv, r)
+    assert c["median_abs_diff_pct"] == pytest.approx(3.0, abs=1e-6) and c["f0_diff_pct"] == 0.0
+    assert list(read_geopsy_hv("freq_Hz,hv\n1,2\n2,3\n")["hv"]) == [2, 3]
+
+
+def _model(scale=1.0):
+    return dict(h=np.array([[6.0, 14, 40]]) * scale, vs=np.array([[140.0, 260, 520, 1400]]) * scale,
+                vp=np.array([[470.0, 760, 1300, 2600]]) * scale, rho=np.array([[1700.0, 1850, 2000, 2300]]))
+
+
+def test_smoothed_forward_model():
+    f = np.geomspace(0.3, 20, 120)
+    raw = forward_hv(_model(), f, InvConfig())[0]
+    assert np.allclose(model_hv(_model(), f, InvConfig(ko_b=0)), raw)
+    sm = model_hv(_model(), f, InvConfig(ko_b=20))[0]
+    assert sm.max() < raw.max() and abs(np.argmax(sm) - np.argmax(raw)) <= 2
+
+
+def test_surface_hv_is_scale_invariant_but_borehole_is_not():
+    f = np.geomspace(0.3, 20, 120)
+    s1 = forward_hv(_model(1.0), f, InvConfig())[0]
+    s3 = forward_hv(_model(3.0), f, InvConfig())[0]
+    assert np.allclose(s1, s3, rtol=1e-6)                                  # same surface H/V
+    b1 = forward_hv(_model(1.0), f, InvConfig(sensor_z=100.0))[0]
+    b3 = forward_hv(_model(3.0), f, InvConfig(sensor_z=100.0))[0]
+    assert np.max(np.abs(np.log(b1 / b3))) > 0.3                          # borehole H/V differs
+
+
+def test_joint_inversion_runs_and_constrains_vs30():
+    f = np.geomspace(0.3, 20, 80)
+    from seismoanalytic.kiknet import WIDE_BOUNDS
+    cfg = InvConfig(bounds=WIDE_BOUNDS, n_random=4000, n_iter=8)
+    hv_s = forward_hv(_model(), f, cfg)[0]
+    hv_b = forward_hv(_model(), f, InvConfig(sensor_z=100.0))[0]
+    sig = np.full(len(f), 0.1)
+    f0 = f[np.argmax(hv_s)]
+    surf = run_inversion(f, hv_s, sig, f0, cfg)
+    joint = run_inversion(f, hv_s, sig, f0, cfg, extra=[(f, hv_b, sig, f[np.argmax(hv_b)],
+                                                        InvConfig(bounds=WIDE_BOUNDS, sensor_z=100.0))])
+    true = 30 / (6 / 140 + 14 / 260 + 10 / 520)
+    assert abs(np.log(joint["vs30_median"] / true)) < 0.15
+    # surface alone: often a narrow range in the wrong place (the scale is set by the search limits)
+    assert abs(np.log(joint["vs30_median"] / true)) < abs(np.log(surf["vs30_median"] / true))
+
+
+def test_script_end_to_end_on_synthetic_stations(tmp_path):
+    import validate_kiknet as vk
+    data = tmp_path / "data"
+    vk.make_synthetic(str(data), n_stations=2, events=3)
+    df = vk.run(str(data), str(tmp_path / "out"), sensor="joint", n_random=4000, make_figures=False,
+                verbose=False, stations_csv=str(data / "stations.csv"))
+    ok = df.dropna(subset=["vs30_median"])
+    assert len(ok) == 2
+    assert (np.abs(np.log(ok["ratio"].astype(float))) < 0.2).all()
+    assert (np.abs(ok["f0_diff_pct"].astype(float)) < 15).all()
+
+
+def test_script_refuses_data_inside_repo():
+    import validate_kiknet as vk
+    with pytest.raises(SystemExit):
+        vk.run(os.path.join(vk.REPO, "validation"), "/tmp/x", make_figures=False, verbose=False)

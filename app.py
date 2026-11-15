@@ -16,14 +16,15 @@ from plotly.subplots import make_subplots
 from seismoanalytic import __version__
 from seismoanalytic.hvsr import (H_COMBINE, HVSRConfig, azimuthal_stats, depth_from_f0, diffuse_field_hv, ehvsr_curves,
                                  geopsy_hv_text, mhvsr_azimuthal, mhvsr_curves, noise_window_starts,
-                                 power_ratio_hv, site_stats, stalta_bad)
+                                 power_ratio_hv, read_geopsy_hv, site_stats, stalta_bad,
+                                 compare_curves)
 from seismoanalytic.intensity import (G as G_ACC, arias_buildup, asi, default_periods, horizontal_spectra,
                                       housner_si, response_spectra, time_domain_ims)
 from seismoanalytic.io import read_any
 from seismoanalytic.motion import QUANTITIES, horizontal_measures, motion, recorded_quantity, units
 from seismoanalytic.picking import _band, find_events, pick_ps
 from seismoanalytic.processing import default_band, process
-from seismoanalytic.inversion import (NEHRP, TABLE1_PORNSOPIN2024, InvConfig, envelope, forward_hv, group_for,
+from seismoanalytic.inversion import (NEHRP, TABLE1_PORNSOPIN2024, InvConfig, envelope, model_hv, group_for,
                                       run_inversion, step_profile)
 from seismoanalytic.settings import apply_settings, settings_json
 from seismoanalytic.spatial import local_xy_km, spatial_f0, voronoi_raster, voronoi_weights
@@ -927,6 +928,20 @@ with tab_hv:
         if not by_win:
             st.info("No usable record yet: fill in P and S for at least one record.")
 
+    ref_curves = []
+    if results:
+        with st.expander("Reference curves to overlay (Geopsy .hv or CSV)"):
+            st.caption("Upload H/V curves from Geopsy (.hv), hvsrpy or another program (CSV / text: frequency and "
+                       "H/V in the first two columns) to compare them with the curves computed here. For a fair "
+                       "comparison use the same window length, smoothing, taper and horizontal combination; note "
+                       "that Geopsy's cosine taper width of 5 % equals a 10 % Tukey taper here.")
+            for up in st.file_uploader("Reference curve files", type=["hv", "csv", "txt", "dat"],
+                                       accept_multiple_files=True, key="ref_hv") or []:
+                try:
+                    ref_curves.append(read_geopsy_hv(up.getvalue().decode("utf-8", errors="replace"), up.name))
+                except ValueError as e:
+                    st.warning(str(e))
+    ref_colors = ["#1f77b4", "#ff7f0e", "#9467bd", "#17becf", "#e377c2"]
     for name, (res, lw) in results.items():
         st.divider()
         st.subheader(name)
@@ -967,6 +982,14 @@ with tab_hv:
                                      line=dict(color="black", width=1.6, dash="dash")))
         # 4. mean curve, bold, on top of the curves
         fig.add_trace(go.Scatter(x=f, y=d["hv"], name=f"{s['curve_dist']} mean", line=dict(color="black", width=3.2)))
+        for k_ref, rc in enumerate(ref_curves):
+            col_r = ref_colors[k_ref % len(ref_colors)]
+            fig.add_trace(go.Scatter(x=rc["freq"], y=rc["hv"], name=f"reference: {rc['name']}",
+                                     line=dict(color=col_r, width=2.2, dash="dash")))
+            if np.isfinite(rc["lo"]).any() and np.isfinite(rc["hi"]).any():
+                for yy in (rc["lo"], rc["hi"]):
+                    fig.add_trace(go.Scatter(x=rc["freq"], y=yy, showlegend=False, hoverinfo="skip",
+                                             line=dict(color=col_r, width=0.8, dash="dot")))
         pw_curve = power_ratio_hv(power) if (name == "MHVSR" and show_pw) else None
         if pw_curve is not None:
             fig.add_trace(go.Scatter(x=f, y=pw_curve, name=f"√(⟨H²⟩/⟨V²⟩), {power['n']} windows (A&L 2013)",
@@ -996,6 +1019,23 @@ with tab_hv:
                           height=520, margin=dict(l=50, r=10, t=10, b=40),
                           legend=dict(x=1.01, y=1.0, xanchor="left", font=dict(size=11)))
         st.plotly_chart(fig, width="stretch")
+        if ref_curves:
+            rows_r = []
+            for rc in ref_curves:
+                cmp_ = compare_curves(f, d["hv"], rc)
+                if cmp_.get("n", 0) < 3:
+                    rows_r.append({"reference": rc["name"], "note": "no common frequency band"})
+                    continue
+                rows_r.append({"reference": rc["name"], "common band (Hz)": f"{cmp_['band'][0]:.3g}–{cmp_['band'][1]:.3g}",
+                               "f0 here (Hz)": round(cmp_["f0"], 4), "f0 reference (Hz)": round(cmp_["f0_ref"], 4),
+                               "f0 diff %": round(cmp_["f0_diff_pct"], 2), "A0 diff %": round(cmp_["A0_diff_pct"], 2),
+                               "curve: median |diff| %": round(cmp_["median_abs_diff_pct"], 2),
+                               "curve: max |diff| %": round(cmp_["max_abs_diff_pct"], 2),
+                               "f0 in file header": rc["meta"].get("f0_average"),
+                               "windows in file": rc["meta"].get("n_windows")})
+            st.dataframe(pd.DataFrame(rows_r), hide_index=True, width="stretch")
+            st.caption("Differences of this curve relative to each reference, on the common frequency band (the "
+                       "reference is interpolated onto this curve's frequencies in log-log space).")
         single_curve = int(d["keep"].sum()) < 2
         st.caption(f"Grey = accepted curves, red dotted = rejected (Cox et al. 2020), bold black = {s['curve_dist']} "
                    f"mean, dashed = {sd_lab}, circles = peak of each accepted curve, green diamond = peak of the "
@@ -1337,7 +1377,11 @@ with tab_diff:
                "(Thomson–Haskell, with damping). Three layers over a half-space, limits by f0 group from Table 1 of "
                "Pornsopin et al. (2024, central plain of Thailand); Vp from Vs and Poisson's ratio. Random search, then "
                "refinement around all acceptable models. Every model within the acceptance misfit counts, and their "
-               "Vs30 distribution is the Vs30 range. HVSR inversion is non-unique: quote the range, not the best Vs30.")
+               "Vs30 distribution is the Vs30 range. HVSR inversion is non-unique: quote the range, not the best Vs30. "
+               "In particular, a surface H/V curve does not change when every thickness and velocity is scaled by the "
+               "same factor (f0 = Vs/4H and the impedance ratios stay the same), so the absolute Vs30 comes from the "
+               "search limits unless something else fixes it, e.g. a borehole curve at a known depth or a known "
+               "layer velocity. Use limits that reflect what is known about the site.")
     inv_src = {}
     for name, (res_, _) in results.items():
         if res_ is not None:
@@ -1423,12 +1467,19 @@ with tab_diff:
                                          "Accepted: misfit ≤ max(this, 1.1 × best).")
             i_inc = c4.checkbox("Vs must increase with depth", False, key="inv_inc")
             i_seed = c1.number_input("Random seed", 0, 9999, 0, key="inv_seed")
+            kob_default = {"EHVSR": cfg.ko_b, "MHVSR": cfg.ko_b, "DF": df_b}.get(kind, 0.0)
+            i_kob = c2.number_input("Smoothing of the observed curve: Konno–Ohmachi b (0 = none)", 0.0, 200.0,
+                                    float(kob_default), key=f"inv_kob_{kind}",
+                                    help="The forward model is smoothed the same way before the misfit. Without "
+                                         "this, a smoothed (lower, wider) observed peak is fitted by an unsmoothed "
+                                         "model peak, which lowers the impedance contrast and raises Vs30. Set from "
+                                         "the tab that produced the curve; for an uploaded curve enter the b used.")
         bounds = {"h": [(float(a), float(b)) for a, b in tdf[["h_min (m)", "h_max (m)"]].to_numpy()[:3]],
                   "vs": [(float(a), float(b)) for a, b in tdf[["Vs_min (m/s)", "Vs_max (m/s)"]].to_numpy()],
                   "rho": [(float(a), float(b)) for a, b in tdf[["rho_min (kg/m³)", "rho_max (kg/m³)"]].to_numpy()]}
         icfg = InvConfig(bounds=bounds, fit_fmin=i_fmin, fit_fmax=i_fmax, peak_weight=i_pw, sigma_floor=i_sf,
                          n_random=int(n_rand), damp_soil=i_ds, damp_hs=i_dh, accept_misfit=i_acc,
-                         force_increasing_vs=i_inc, sensor_z=sensor_z, seed=int(i_seed))
+                         force_increasing_vs=i_inc, sensor_z=sensor_z, seed=int(i_seed), ko_b=float(i_kob))
         sig_key = (src, hash(np.nan_to_num(np.asarray(hv_obs, float)).tobytes()), repr(icfg))
         if st.button("Run inversion", type="primary", key="inv_run"):
             bar = st.progress(0.0, text="Searching models…")
@@ -1469,7 +1520,7 @@ with tab_diff:
             okf = np.isfinite(hv_obs) & (hv_obs > 0)
             fp = np.asarray(f_obs, float)[okf]
             with np.errstate(over="ignore", invalid="ignore"):
-                hv_mod = forward_hv({k: v[sub] for k, v in mods.items()}, fp, icfg)
+                hv_mod = model_hv({k: v[sub] for k, v in mods.items()}, fp, icfg)
             fig = go.Figure()
             fig.add_trace(go.Scatter(x=np.concatenate([fp, fp[::-1]]),
                                      y=np.concatenate([np.asarray(hi_obs)[okf], np.asarray(lo_obs)[okf][::-1]]),

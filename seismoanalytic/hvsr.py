@@ -6,6 +6,7 @@ are the fields of `HVSRConfig`; the defaults are the notebook's values.
 """
 from __future__ import annotations
 
+import re
 import warnings
 from dataclasses import dataclass, field
 
@@ -603,6 +604,72 @@ def geopsy_hv_text(summary: dict, detail: dict, title: str = "") -> str:
             lines.append(f"{f:.6g}\t{a:.6g}\t{fmt(lo)}\t{fmt(hi)}")
     return "\n".join(lines) + "\n"
 
+
+
+def read_geopsy_hv(text: str, name: str = "") -> dict:
+    """Read an H/V curve file: Geopsy's .hv output ('#' header lines, then Frequency, Average[, Min, Max]), the same
+    layout written by geopsy_hv_text(), or a plain table/CSV whose first two numeric columns are frequency and
+    H/V (optional 3rd/4th columns = lower/upper curve). Returns dict(freq, hv, lo, hi, meta, name); meta holds the
+    header values found: n_windows, f0_average, f0_windows (centre, low, high), peak_amplitude, header (raw)."""
+    meta, rows, header = {}, [], []
+    for ln in text.splitlines():
+        t = ln.strip()
+        if not t:
+            continue
+        if t.startswith("#"):
+            body = t.lstrip("#").strip()
+            header.append(body)
+            key, vals = (body.split("=", 1) if "=" in body else (re.split(r"\t|\s{2,}", body, maxsplit=1) + [""])[:2])
+            key = key.strip().lower()
+            nums = [float(x) for x in re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?|nan", vals)
+                    if x != ""] if vals else []
+            if key.startswith("number of windows for f0"):
+                meta["n_windows_f0"] = int(nums[0]) if nums else None
+            elif key.startswith("number of windows"):
+                meta["n_windows"] = int(nums[0]) if nums else None
+            elif key.startswith("f0 from average") and nums:
+                meta["f0_average"] = nums[0]
+            elif key.startswith("f0 from windows") and nums:
+                meta["f0_windows"] = tuple(nums[:3])
+            elif key.startswith("peak amplitude") and nums:
+                meta["peak_amplitude"] = nums[0]
+            continue
+        parts = re.split(r"[,;\t ]+", t)
+        try:
+            vals = [float(x) for x in parts]
+        except ValueError:
+            continue                                    # a column-name row of a CSV
+        if len(vals) >= 2:
+            rows.append(vals[:4] + [np.nan] * (4 - len(vals[:4])))
+    if not rows:
+        raise ValueError(f"{name}: no frequency / H/V rows found")
+    a = np.array(rows, float)
+    a = a[np.isfinite(a[:, 0]) & (a[:, 0] > 0)]
+    a = a[np.argsort(a[:, 0])]
+    meta["header"] = header
+    return dict(freq=a[:, 0], hv=a[:, 1], lo=a[:, 2], hi=a[:, 3], meta=meta, name=name)
+
+
+def compare_curves(f, hv, ref: dict, fmin: float | None = None, fmax: float | None = None) -> dict:
+    """Difference of an H/V curve (f, hv) from a reference curve (read_geopsy_hv), on the common frequency band:
+    the reference is interpolated in log-log space onto f. Returns the median and maximum |relative difference|
+    (%), the peak of each curve (highest point of the common band) and their difference (%)."""
+    f, hv = np.asarray(f, float), np.asarray(hv, float)
+    rf, rh = ref["freq"], ref["hv"]
+    ok_r = np.isfinite(rh) & (rh > 0)
+    lo = max(rf[ok_r].min(), fmin or 0)
+    hi = min(rf[ok_r].max(), fmax or np.inf)
+    sel = np.isfinite(hv) & (hv > 0) & (f >= lo) & (f <= hi)
+    if sel.sum() < 3:
+        return dict(n=int(sel.sum()))
+    r = np.exp(np.interp(np.log(f[sel]), np.log(rf[ok_r]), np.log(rh[ok_r])))
+    rel = 100 * (hv[sel] / r - 1)
+    i, j = np.argmax(hv[sel]), np.argmax(r)
+    return dict(n=int(sel.sum()), band=(float(f[sel][0]), float(f[sel][-1])),
+                median_abs_diff_pct=float(np.median(np.abs(rel))), max_abs_diff_pct=float(np.max(np.abs(rel))),
+                mean_diff_pct=float(np.mean(rel)), f0=float(f[sel][i]), f0_ref=float(f[sel][j]),
+                f0_diff_pct=float(100 * (f[sel][i] / f[sel][j] - 1)), A0=float(hv[sel][i]), A0_ref=float(r[j]),
+                A0_diff_pct=float(100 * (hv[sel][i] / r[j] - 1)))
 
 
 # ---------------------------------------------------------------- diffuse-field H/V (Sánchez-Sesma et al. 2011)

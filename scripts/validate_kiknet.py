@@ -1,0 +1,392 @@
+"""Borehole validation of the EHVSR inversion: Vs30 from earthquake H/V at KiK-net stations against the Vs30 of
+the same stations' PS-logging profiles.
+
+For every station: surface (or borehole) records -> P and S from the file header (event location, iasp91; falls
+back to automatic picks) -> EHVSR of each event -> lognormal mean curve of >= 3 events -> inversion with the
+Kawase et al. (2011) forward model (seismoanalytic.inversion) -> Vs30 median and P5/P16/P84/P95 -> compared with
+the Vs30 of the measured profile.
+
+Data layout (keep it OUTSIDE this repository: NIED's terms forbid redistributing their waveform files):
+
+    DATA/
+      IBRH13/                         one folder per station
+        IBRH130307111446.EW2  .NS2  .UD2  (.EW1 .NS1 .UD1)   KiK-net ASCII files, several events
+        IBRH13_ps.csv                 measured profile: top_m, bottom_m, vs_m_s[, vp_m_s] (or depth_m, vs_m_s)
+      FKSH19/ ...
+    stations.csv (optional)           station, ps_file, borehole_depth_m
+
+    python scripts/validate_kiknet.py --data ~/KiKnet            # writes validation/kiknet_*.csv/.png
+    python scripts/validate_kiknet.py --synthetic 4              # self-test on synthetic stations (no NIED data)
+
+Options: --sensor borehole (invert borehole H/V with the sensor depth from stations.csv) or joint (surface and
+borehole H/V together: the borehole curve at a known depth fixes the absolute velocities; a surface H/V alone is
+unchanged when every thickness and velocity is scaled by the same factor), --window S|S_coda,
+--limits wide|table1 (search limits: wide Japanese-site limits, or Table 1 of Pornsopin et al. 2024 by f0 group),
+--n-random, --min-events, --snr.
+
+Acknowledgement for publications: "Strong-motion data were provided by NIED (K-NET, KiK-net)", and send NIED a copy
+of the paper (their terms of use).
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import re
+import sys
+import tempfile
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, REPO)
+
+from seismoanalytic.hvsr import HVSRConfig, ehvsr_curves, site_stats  # noqa: E402
+from seismoanalytic.inversion import (TABLE1_PORNSOPIN2024, InvConfig, _ko_operator, forward_hv,  # noqa: E402
+                                      group_for, nehrp, run_inversion, tf_vertical, vs30_of)
+from seismoanalytic.io import read_obspy_files  # noqa: E402
+from seismoanalytic.kiknet import (WIDE_BOUNDS, profile_steps, read_ps_log, vs30_from_profile,  # noqa: E402
+                                   write_nied_ascii)
+from seismoanalytic.picking import pick_ps, theoretical_ps  # noqa: E402
+
+NIED_EXT = re.compile(r"\.(NS|EW|UD)[12]?$", re.I)
+EHV_CFG = HVSRConfig(noise_min_s=5.0, p_pad_s=1.0, edge_s=0.5, s_min_s=10.0, min_curves=1)
+
+
+def inside_repo(path: str) -> bool:
+    p = os.path.realpath(path)
+    return p == REPO or p.startswith(REPO + os.sep)
+
+
+# ---------------------------------------------------------------- reading a station
+def station_dirs(data: str) -> dict:
+    """{station: [files]} from one folder per station, or from a flat folder (grouped by the station code that
+    starts the KiK-net file names)."""
+    out = {}
+    for root, _, files in os.walk(data):
+        for f in files:
+            if NIED_EXT.search(f):
+                sta = re.match(r"[A-Z]{4}\d{2}", f.upper())
+                out.setdefault(sta.group(0) if sta else os.path.basename(root), []).append(os.path.join(root, f))
+    return out
+
+
+def find_ps_file(data: str, sta: str, table: pd.DataFrame | None):
+    if table is not None and sta in set(table["station"]):
+        f = table.loc[table["station"] == sta, "ps_file"].iloc[0]
+        if isinstance(f, str) and f:
+            return f if os.path.isabs(f) else os.path.join(data, f)
+    cands = [p for p in glob.glob(os.path.join(data, "**", f"*{sta}*"), recursive=True)
+             if re.search(r"ps|log|profile|vs", os.path.basename(p), re.I) and p.lower().endswith((".csv", ".txt",
+                                                                                                     ".dat", ".tsv"))]
+    return cands[0] if cands else None
+
+
+def arrival_times(rec):
+    m = rec.meta
+    need = ("origin", "ev_lat", "ev_lon", "ev_depth_km", "sta_lat", "sta_lon")
+    if all(k in m for k in need):
+        t = theoretical_ps(rec.t0, m["origin"], m["ev_lat"], m["ev_lon"], m["ev_depth_km"], m["sta_lat"], m["sta_lon"])
+        if np.isfinite(t["P"]) and np.isfinite(t["S"]) and 0 < t["P"] < t["S"] < rec.duration:
+            return float(t["P"]), float(t["S"]), "iasp91"
+    pk = pick_ps(rec.data, rec.fs)
+    if pk.p is not None and pk.s is not None:
+        return float(pk.p), float(pk.s), f"auto ({pk.quality})"
+    return None, None, "no P/S"
+
+
+def station_curve(files: list, position: str, window: str, cfg: HVSRConfig):
+    recs = [r for r in read_obspy_files(files) if r.position == position]
+    curves, wins, notes = [], [], []
+    for r in recs:
+        tp, ts, how = arrival_times(r)
+        if tp is None:
+            notes.append(f"{r.label}: {how}")
+            continue
+        c, info = ehvsr_curves(r.data, r.fs, tp, ts, cfg)
+        if window in c and np.isfinite(c[window]).sum() > 10:
+            curves.append(c[window])
+            wins.append(info.get(f"{window}_win_s", np.nan))
+        else:
+            notes.append(f"{r.label}: {info.get('note') or info.get(f'{window}_note') or 'no valid band'}")
+    return recs, curves, wins, notes
+
+
+def log_hv(prof: pd.DataFrame, f: np.ndarray, ko_b: float, z: float = 0.0, damp=(0.02, 0.005)) -> np.ndarray:
+    """Theoretical earthquake H/V (Kawase et al. 2011) of the LOGGED profile, smoothed like the data. Vp from the
+    log when given, else from Vs with Poisson's ratio 0.35 (0.45 for Vs < 300 m/s); density from Vs classes."""
+    vs = prof["vs_m_s"].to_numpy(float)
+    if "vp_m_s" in prof and np.isfinite(prof["vp_m_s"]).all():
+        vp = prof["vp_m_s"].to_numpy(float)
+    else:
+        nu = np.where(vs < 300, 0.45, 0.35)
+        vp = vs * np.sqrt((2 - 2 * nu) / (1 - 2 * nu))
+    rho = np.select([vs < 300, vs < 700, vs < 1500], [1700.0, 1900.0, 2100.0], 2400.0)
+    h = (prof["bottom_m"] - prof["top_m"]).to_numpy(float)[:-1]
+    dmp = np.array([damp[0]] * len(h) + [damp[1]])
+    ff, W = _ko_operator(tuple(np.round(f, 10)), float(ko_b)) if ko_b else (f, np.eye(len(f)))
+    ts = tf_vertical(h[None, :], vs[None, :], rho[None, :], dmp, ff, z)
+    tp = tf_vertical(h[None, :], vp[None, :], rho[None, :], dmp, ff, z)
+    return (np.sqrt(vp[-1] / vs[-1]) * ts / tp)[0] @ W.T
+
+
+def vs_percentiles(models: dict, zmax: float, n_max: int = 2000, seed: int = 0):
+    """P16, P50, P84 of Vs(z) over the accepted models."""
+    z = np.linspace(0, zmax, 241)
+    h, vs = models["h"], models["vs"]
+    if len(h) > n_max:
+        k = np.random.default_rng(seed).choice(len(h), n_max, replace=False)
+        h, vs = h[k], vs[k]
+    tops = np.concatenate([np.zeros((len(h), 1)), np.cumsum(h, axis=1)], axis=1)
+    idx = (z[None, :, None] >= tops[:, None, :]).sum(axis=2) - 1
+    v = np.take_along_axis(vs, idx, axis=1)
+    return z, np.percentile(v, [16, 50, 84], axis=0)
+
+
+# ---------------------------------------------------------------- the validation
+def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", limits: str = "wide",
+        n_random: int = 20000, min_events: int = 3, snr: float = 5.0, stations_csv: str | None = None,
+        make_figures: bool = True, verbose: bool = True) -> pd.DataFrame:
+    if inside_repo(data):
+        raise SystemExit(f"{data} is inside the repository. Keep NIED data outside it (no redistribution).")
+    table = pd.read_csv(stations_csv) if stations_csv else None
+    cfg = replace(EHV_CFG, snr_min=snr)
+    rows, prof = [], []
+    for sta, files in sorted(station_dirs(data).items()):
+        row = dict(station=sta)
+        ps_file = find_ps_file(data, sta, table)
+        if ps_file is None:
+            row["note"] = "no PS-logging profile found"
+            rows.append(row)
+            continue
+        log = read_ps_log(open(ps_file, encoding="utf-8", errors="replace").read(), ps_file)
+        vs30_log, extrap, covered = vs30_from_profile(log)
+        z_bh = None
+        if sensor in ("borehole", "joint"):
+            if table is None or "borehole_depth_m" not in table or sta not in set(table["station"]):
+                row["note"] = "borehole depth missing in stations.csv"
+                rows.append(row)
+                continue
+            z_bh = float(table.loc[table["station"] == sta, "borehole_depth_m"].iloc[0])
+        z_sensor = z_bh if sensor == "borehole" else 0.0
+        recs, curves, wins, notes = station_curve(files, "borehole" if sensor == "borehole" else "surface",
+                                                  window, cfg)
+        row.update(vs30_log=vs30_log, log_depth_m=covered, log_extrapolated=extrap, nehrp_log=nehrp(vs30_log),
+                   n_records=len(recs), n_events=len(curves))
+        if len(curves) < min_events:
+            row["note"] = f"only {len(curves)} usable event(s) (need {min_events}); " + "; ".join(notes[:3])
+            rows.append(row)
+            continue
+        res = site_stats(curves, float(np.nanmean(wins)), replace(cfg, min_curves=min(cfg.min_curves, len(curves))))
+        if res is None:
+            row["note"] = "no finite mean curve"
+            rows.append(row)
+            continue
+        s, d = res
+        f0 = s["f0_Hz"] if np.isfinite(s["f0_Hz"]) else s["f_max_Hz"]
+        bounds = WIDE_BOUNDS if limits == "wide" else TABLE1_PORNSOPIN2024[group_for(f0)]
+        icfg = InvConfig(bounds=bounds, sensor_z=z_sensor, n_random=n_random, ko_b=cfg.ko_b)
+        fg = d["freqs"]
+        band = (fg >= 0.2) & (fg <= 20) & np.isfinite(d["hv"])
+        th = log_hv(log, fg, cfg.ko_b, z_sensor)
+        f0_log = float(fg[band][np.argmax(np.where(band, th, -np.inf)[band])])
+        extra = None
+        if sensor == "joint":
+            _, cb, wb, nb = station_curve(files, "borehole", window, cfg)
+            if len(cb) < min_events:
+                row["note"] = f"joint: only {len(cb)} usable borehole event(s)"
+                rows.append(row)
+                continue
+            rb = site_stats(cb, float(np.nanmean(wb)), replace(cfg, min_curves=min(cfg.min_curves, len(cb))))
+            if rb is None:
+                row["note"] = "joint: no finite borehole mean curve"
+                rows.append(row)
+                continue
+            sb, db = rb
+            f0b = sb["f0_Hz"] if np.isfinite(sb["f0_Hz"]) else sb["f_max_Hz"]
+            extra = [(db["freqs"], db["hv"], db["sigma_ln"], f0b, replace(icfg, sensor_z=z_bh))]
+            row["n_events_borehole"] = len(cb)
+        inv = run_inversion(d["freqs"], d["hv"], d["sigma_ln"], f0, icfg, extra=extra)
+        row.update(f0_Hz=f0, f0_log_model_Hz=f0_log, f0_diff_pct=100 * (f0 / f0_log - 1), A0=s["A0"], vs30_median=inv["vs30_median"], vs30_p05=inv["vs30_p05"],
+                   vs30_p16=inv["vs30_p16"], vs30_p84=inv["vs30_p84"], vs30_p95=inv["vs30_p95"],
+                   vs30_best=inv["vs30_best"], misfit_best=inv["misfit_best"], n_accepted=inv["n_accepted"],
+                   nehrp_inverted=inv["nehrp_median"], ratio=inv["vs30_median"] / vs30_log,
+                   in_p16_p84=inv["vs30_p16"] <= vs30_log <= inv["vs30_p84"],
+                   in_p05_p95=inv["vs30_p05"] <= vs30_log <= inv["vs30_p95"],
+                   nehrp_agree=inv["nehrp_median"] == nehrp(vs30_log), limits=limits, sensor=sensor, window=window)
+        rows.append(row)
+        prof.append((sta, log, inv, d, row))
+        if verbose:
+            print(f"{sta}: {len(curves)} events, f0 {f0:.2f} Hz (log model {f0_log:.2f}), Vs30 log {vs30_log:.0f} | inverted "
+                  f"{inv['vs30_median']:.0f} ({inv['vs30_p16']:.0f}-{inv['vs30_p84']:.0f}) m/s")
+    df = pd.DataFrame(rows)
+    os.makedirs(out, exist_ok=True)
+    df.to_csv(os.path.join(out, "kiknet_vs30.csv"), index=False)
+    ok = df.dropna(subset=["vs30_median"]) if "vs30_median" in df else df.iloc[0:0]
+    if verbose and len(ok):
+        lr = np.log(ok["ratio"].astype(float))
+        print(f"\nf0 against the logged profile's theoretical H/V: median |difference| "
+              f"{np.median(np.abs(ok['f0_diff_pct'].astype(float))):.1f} %")
+        print(f"{len(ok)} stations: median Vs30 ratio (inverted / log) {np.exp(np.median(lr)):.3f}, "
+              f"RMS ln-error {np.sqrt(np.mean(lr ** 2)):.3f}, logged Vs30 inside P16-P84 at "
+              f"{int(ok['in_p16_p84'].sum())}, inside P5-P95 at {int(ok['in_p05_p95'].sum())}; same NEHRP class "
+              f"at {int(ok['nehrp_agree'].sum())} of {len(ok)}.")
+    if make_figures and len(ok):
+        figures(ok, prof, out)
+    return df
+
+
+def figures(ok: pd.DataFrame, prof: list, out: str):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(5.2, 5.0))
+    x, y = ok["vs30_log"].astype(float), ok["vs30_median"].astype(float)
+    lo = np.vstack([y - ok["vs30_p16"].astype(float), ok["vs30_p84"].astype(float) - y])
+    ax.errorbar(x, y, yerr=lo, fmt="o", color="k", ecolor="0.4", capsize=3, label="inverted median, P16–P84")
+    ax.errorbar(x, y, yerr=np.vstack([y - ok["vs30_p05"].astype(float), ok["vs30_p95"].astype(float) - y]),
+                fmt="none", ecolor="0.8", lw=4, zorder=0, label="P5–P95")
+    for _, r in ok.iterrows():
+        ax.annotate(r["station"], (r["vs30_log"], r["vs30_median"]), fontsize=7, xytext=(4, 3),
+                    textcoords="offset points")
+    v = np.array([min(x.min(), ok["vs30_p05"].min()) * 0.8, max(x.max(), ok["vs30_p95"].max()) * 1.2])
+    ax.plot(v, v, "k-", lw=0.8, label="1:1")
+    ax.plot(v, v * 1.2, "k--", lw=0.6, label="±20 %")
+    ax.plot(v, v / 1.2, "k--", lw=0.6)
+    for b in (180, 360, 760, 1500):
+        ax.axvline(b, color="0.85", lw=0.6)
+        ax.axhline(b, color="0.85", lw=0.6)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(*v)
+    ax.set_ylim(*v)
+    ax.set_xlabel("Vs30 from PS logging (m/s)")
+    ax.set_ylabel("Vs30 from EHVSR inversion (m/s)")
+    ax.legend(fontsize=8, loc="upper left")
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "kiknet_vs30.png"), dpi=150)
+
+    n = len(prof)
+    cols = min(n, 4)
+    rws = int(np.ceil(n / cols))
+    fig, axs = plt.subplots(rws, cols, figsize=(3.0 * cols, 3.6 * rws), squeeze=False)
+    for ax, (sta, log, inv, d, row) in zip(axs.flat, prof):
+        z, (p16, p50, p84) = vs_percentiles(inv["models"], 60.0)
+        ax.fill_betweenx(z, p16, p84, color="#f4c542", alpha=0.6, label="inverted P16–P84")
+        ax.plot(p50, z, color="#b8860b", lw=1.2, label="inverted median")
+        zl, vl = profile_steps(log, 60.0)
+        ax.plot(vl, zl, "k-", lw=1.8, label="PS logging")
+        ax.axhline(30, color="0.5", lw=0.6, ls=":")
+        ax.invert_yaxis()
+        ax.set_title(f"{sta}: Vs30 {row['vs30_log']:.0f} / {row['vs30_median']:.0f} m/s", fontsize=8)
+        ax.set_xlabel("Vs (m/s)", fontsize=8)
+        ax.tick_params(labelsize=7)
+    for ax in axs.flat[n:]:
+        ax.axis("off")
+    axs[0][0].set_ylabel("Depth (m)", fontsize=8)
+    axs[0][0].legend(fontsize=6, loc="lower left")
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "kiknet_profiles.png"), dpi=150)
+
+
+# ---------------------------------------------------------------- synthetic self-test (no NIED data needed)
+SYN_MODELS = [  # h (3), vs (4), rho (4), nu (4): a soft-soil, a stiff-soil and a weathered-rock site, ...
+    dict(h=[6, 14, 40], vs=[140, 260, 520, 1400], rho=[1700, 1850, 2000, 2300], nu=[0.45, 0.42, 0.35, 0.3]),
+    dict(h=[4, 10, 30], vs=[220, 380, 700, 1800], rho=[1800, 1900, 2100, 2400], nu=[0.42, 0.38, 0.33, 0.28]),
+    dict(h=[3, 8, 25], vs=[350, 600, 1100, 2300], rho=[1900, 2000, 2200, 2500], nu=[0.38, 0.35, 0.3, 0.27]),
+    dict(h=[10, 20, 60], vs=[110, 200, 380, 900], rho=[1600, 1750, 1900, 2200], nu=[0.47, 0.45, 0.4, 0.33]),
+]
+
+
+def _model_arrays(m):
+    a = {k: np.array([m[k]], float) for k in ("h", "vs", "rho", "nu")}
+    a["vp"] = a["vs"] * np.sqrt((2 - 2 * a["nu"]) / (1 - 2 * a["nu"]))
+    return a
+
+
+def make_synthetic(folder: str, n_stations: int = 3, events: int = 3, seed: int = 1) -> None:
+    """Synthetic KiK-net stations with known profiles: S waves whose H/V spectrum is the forward-model H/V of the
+    true profile (random phases), written as NIED ASCII files, plus each station's 'PS log' (the true profile)."""
+    from obspy import UTCDateTime
+    rng = np.random.default_rng(seed)
+    fs, dur = 100.0, 120.0
+    n = int(fs * dur)
+    f = np.fft.rfftfreq(n, 1 / fs)
+    for k in range(n_stations):
+        m = SYN_MODELS[k % len(SYN_MODELS)]
+        a = _model_arrays(m)
+        sta = f"SYNT{k + 1:02d}"
+        sdir = os.path.join(folder, sta)
+        os.makedirs(sdir, exist_ok=True)
+        tops = np.concatenate([[0], np.cumsum(m["h"])])
+        pd.DataFrame({"top_m": tops, "bottom_m": list(np.cumsum(m["h"])) + [np.nan], "vs_m_s": m["vs"],
+                      "vp_m_s": a["vp"][0]}).to_csv(os.path.join(sdir, f"{sta}_ps.csv"), index=False)
+        with open(os.path.join(folder, "stations.csv"), "a") as fh:
+            if k == 0:
+                fh.write("station,ps_file,borehole_depth_m\n")
+            fh.write(f"{sta},{sta}/{sta}_ps.csv,100\n")
+        sta_lat, sta_lon = 36.0 + 0.2 * k, 140.0
+        for e in range(events):
+            ev_lat, ev_lon, dep = sta_lat + rng.uniform(0.3, 0.8), sta_lon + rng.uniform(0.3, 0.8), rng.uniform(10, 50)
+            origin = UTCDateTime(2020, 1, 1 + k, 3 + e, 0, 0)                      # UTC
+            t = theoretical_ps(str(origin), str(origin), ev_lat, ev_lon, dep, sta_lat, sta_lon)
+            start = origin + t["P"] - 15.0                 # like KiK-net: the record starts ~15 s before P
+            tp, ts = 15.0, 15.0 + t["S"] - t["P"]
+            for pos, z in (("surface", 0.0), ("borehole", 100.0)):
+                hv = np.ones_like(f)
+                pos_f = f > 0
+                hv[pos_f] = forward_hv(a, f[pos_f], InvConfig(sensor_z=z))[0]
+                shape = np.where((f > 0.1) & (f < 30), 1.0, 0.0) * np.exp(-(f / 25.0) ** 4)
+                env = np.where(np.arange(n) / fs >= ts, np.exp(-np.clip(np.arange(n) / fs - ts, 0, None) / 15), 0)
+                comp = {}
+                for c, gain in (("Z", 1.0), ("E", hv), ("N", hv)):
+                    ph = np.exp(2j * np.pi * rng.random(len(f)))
+                    comp[c] = np.fft.irfft(shape * gain * ph, n) * env * 2.0
+                pwin = (np.arange(n) / fs >= tp) & (np.arange(n) / fs < ts)
+                for c, amp in (("Z", 0.02), ("E", 0.006), ("N", 0.006)):
+                    comp[c] = comp[c] + pwin * rng.standard_normal(n) * amp
+                    comp[c] = comp[c] + rng.standard_normal(n) * 1e-5
+                jst_rec = (start + 15 + 9 * 3600).strftime("%Y/%m/%d %H:%M:%S")
+                jst_org = (origin + 9 * 3600).strftime("%Y/%m/%d %H:%M:%S")
+                base = (start + 15 + 9 * 3600).strftime("%y%m%d%H%M")
+                for c, d0 in (("N", 1), ("E", 2), ("Z", 3)):
+                    dirn = d0 + (3 if pos == "surface" else 0)
+                    ext = {"N": "NS", "E": "EW", "Z": "UD"}[c] + ("2" if pos == "surface" else "1")
+                    write_nied_ascii(os.path.join(sdir, f"{sta}{base}.{ext}"), comp[c], fs, dirn, sta, sta_lat,
+                                     sta_lon, jst_rec, jst_org, ev_lat, ev_lon, dep, 4.8)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--data", help="folder with one sub-folder per KiK-net station (outside this repository)")
+    ap.add_argument("--stations", default=None, help="optional CSV: station, ps_file, borehole_depth_m")
+    ap.add_argument("--out", default=os.path.join(REPO, "validation"))
+    ap.add_argument("--sensor", choices=("surface", "borehole", "joint"), default="surface",
+                    help="joint = surface and borehole H/V inverted together (needs borehole_depth_m)")
+    ap.add_argument("--window", choices=("S", "S_coda"), default="S_coda")
+    ap.add_argument("--limits", choices=("wide", "table1"), default="wide")
+    ap.add_argument("--n-random", type=int, default=20000)
+    ap.add_argument("--min-events", type=int, default=3)
+    ap.add_argument("--snr", type=float, default=5.0)
+    ap.add_argument("--synthetic", type=int, default=0, metavar="N",
+                    help="self-test: make N synthetic stations in a temporary folder and run on them")
+    args = ap.parse_args()
+    if args.synthetic:
+        tmp = tempfile.mkdtemp(prefix="kiknet_synthetic_")
+        make_synthetic(tmp, args.synthetic)
+        out = args.out if args.out != os.path.join(REPO, "validation") else os.path.join(tmp, "results")
+        print(f"synthetic stations in {tmp}; results in {out}")
+        run(tmp, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
+            os.path.join(tmp, "stations.csv"))
+        return
+    if not args.data:
+        ap.error("--data is required (or --synthetic N)")
+    run(args.data, args.out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
+        args.stations)
+
+
+if __name__ == "__main__":
+    main()

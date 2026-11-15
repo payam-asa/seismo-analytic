@@ -63,6 +63,7 @@ reproduce them: [`validation/README.md`](validation/README.md).
 pip install hvsrpy ipython matplotlib
 python scripts/validate_hvsrpy.py
 python scripts/validate_centreport.py
+python scripts/validate_kiknet.py --synthetic 4 --sensor joint     # self-test of the KiK-net validation
 ```
 
 ## Check against the z05 notebook
