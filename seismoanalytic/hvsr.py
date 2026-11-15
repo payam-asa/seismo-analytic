@@ -511,7 +511,8 @@ def ehvsr_curves(data: dict, fs: float, tp: float, ts: float, cfg: HVSRConfig):
     curves, info = {}, {}
     n0, n1 = edge, int((tp - cfg.p_pad_s) * fs)
     if n1 - n0 < cfg.noise_min_s * fs:
-        info["note"] = f"pre-P noise only {(n1 - n0) / fs:.0f} s (need {cfg.noise_min_s:g} s)"
+        info["note"] = (f"pre-P noise only {(n1 - n0) / fs:.0f} s (need {cfg.noise_min_s:g} s; triggered records "
+                        "such as K-NET/KiK-net: lower the minimum pre-P noise to 5 s and the gap before P to 1 s)")
         return curves, info
     nspec = smoothed_spectra({c: data[c][n0:n1] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper,
                              pad=cfg.fft_pad)

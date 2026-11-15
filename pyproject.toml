@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "seismoanalytic"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Open tools for seismic site characterisation (HVSR, SESAME) and ground-motion intensity measures"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,12 +12,31 @@ authors = [{ name = "Payam Asadinia" }]
 license = { text = "MIT" }
 dependencies = ["numpy>=1.24", "scipy>=1.10", "pandas>=2.0", "obspy>=1.4"]
 
+keywords = ["HVSR", "H/V", "seismology", "site characterization", "Vs30", "earthquake engineering",
+            "ground motion", "microtremor"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
 [project.urls]
 Homepage = "https://github.com/payam-asa/seismo-analytic"
 
 [project.optional-dependencies]
 app = ["streamlit>=1.50", "plotly>=5.20"]
+plot = ["matplotlib>=3.7"]
 test = ["pytest>=7"]
+all = ["streamlit>=1.50", "plotly>=5.20", "matplotlib>=3.7", "pytest>=7"]
+
+[project.scripts]
+seismoanalytic = "seismoanalytic.cli:main"
 
 [tool.setuptools]
-packages = ["seismoanalytic"]
+packages = ["seismoanalytic", "seismoanalytic.webapp"]
+
+[tool.setuptools.dynamic]
+version = { attr = "seismoanalytic.__version__" }

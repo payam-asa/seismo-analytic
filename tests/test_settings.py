@@ -37,7 +37,7 @@ def test_nan_and_arrays_are_not_saved():
 
 
 def test_keys_exist_in_app():
-    app = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")).read()
+    app = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seismoanalytic", "webapp", "app.py")).read()
     def present(k):
         if f'key="{k}"' in app:
             return True
@@ -49,7 +49,7 @@ def test_keys_exist_in_app():
 
 def test_loaded_values_reach_the_widgets():
     testing = pytest.importorskip("streamlit.testing.v1")
-    app = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
+    app = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seismoanalytic", "webapp", "app.py")
     at = testing.AppTest.from_file(app, default_timeout=300)
     at.run()
     saved = {"settings": {"source": "Synthetic demo", "demo_min": 10, "hb": 35.0, "hcomb": "arithmetic",

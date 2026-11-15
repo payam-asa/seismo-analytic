@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Installable package with a command line: `pip install -e ".[all]"` (extras: app, plot, test, all) gives the
+  `seismoanalytic` command (`app` starts the web app; `info` lists records; `hvsr` batch-processes folders:
+  ambient noise or earthquakes, per station or per record, CSV / Geopsy .hv / PNG outputs, `summary.csv`,
+  `settings_used.json`; `--settings` uses a settings file saved in the app). `python -m seismoanalytic` works too.
+  The app moved to `seismoanalytic/webapp/app.py` so that it is part of the package; the root `app.py` starts it,
+  so `streamlit run app.py` still works. Version is read from `seismoanalytic.__version__`.
+- EHVSR: "Min pre-P noise (s)" is now a setting (app, `--noise-min`); triggered K-NET/KiK-net records start ~15 s
+  before the trigger and were rejected by the fixed 20-s minimum. The message says what to change.
+- CI installs the package as users do (`pip install -e ".[all]"`) and runs the command.
 - K-NET / KiK-net files now load: channels NS/EW/UD (K-NET) and NS1/EW1/UD1 (KiK-net borehole) /
   NS2/EW2/UD2 (surface) were not recognised before. KiK-net surface and borehole sensors become separate records
   (`Record.position`), data are converted to m/s² with the file's scale factor, and the event/station header is

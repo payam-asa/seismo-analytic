@@ -18,7 +18,7 @@ SETTINGS_KEYS = (
     "fs_b", "fs_taper", "fs_tapfrac", "fs_ecorr",
     "mode", "hcomb", "hb", "h_fmin", "h_fmax", "h_az", "rot_step", "rot_pp", "f0_dist", "curve_dist", "h_first", "h_pad",
     "h_pfmin", "h_pfmax", "h_amin", "h_mincur", "h_win", "h_ovl", "h_trans", "h_at", "h_sta", "h_lta", "h_smin",
-    "h_smax", "h_sfilt", "h_sblo", "h_sbhi", "show_pw", "h_slen", "h_snr", "h_ppad",
+    "h_smax", "h_sfilt", "h_sblo", "h_sbhi", "h_nmin", "show_pw", "h_slen", "h_snr", "h_ppad",
     "pick_src", "az_step", "az_view", "sp_kind", "sp_buf",
     "df_win", "df_ovl", "df_b", "df_trans", "df_at", "df_sta", "df_lta", "df_smin", "df_smax", "df_fmin", "df_fmax", "df_pmin", "df_pmax", "df_vs",
     "inv_group", "inv_z", "inv_nrand", "inv_fmin", "inv_fmax", "inv_pw", "inv_sf", "inv_ds", "inv_dh", "inv_acc",
@@ -72,3 +72,36 @@ def apply_settings(state, data: dict | str | bytes) -> tuple[int, dict | None, s
             n += 1
     lim = data.get("inversion_limits")
     return n, (lim if isinstance(lim, dict) else None), data.get("version")
+
+
+# app widget key -> HVSRConfig field, for using a settings file saved in the app on the command line
+HVSR_FIELDS = {
+    "hcomb": "h_combine", "hb": "ko_b", "h_fmin": "f_min", "h_fmax": "f_max", "h_az": "azimuth_deg",
+    "rot_step": "rot_step_deg", "rot_pp": "rot_percentile", "f0_dist": "f0_dist", "curve_dist": "curve_dist",
+    "h_first": "combine_before_smoothing", "h_pad": "fft_pad", "h_pfmin": "peak_fmin", "h_pfmax": "peak_fmax",
+    "h_amin": "peak_amin", "h_mincur": "min_curves", "h_win": "noise_win_s", "h_ovl": "noise_overlap",
+    "h_trans": "transient_max", "h_sta": "sta_s", "h_lta": "lta_s", "h_smin": "stalta_min", "h_smax": "stalta_max",
+    "h_snr": "snr_min", "h_ppad": "p_pad_s", "h_nmin": "noise_min_s",
+}
+AT_LABELS = {"STA/LTA": "stalta", "1-s RMS": "rms", "None": "none"}
+
+
+def hvsr_options_from_settings(data: dict | str | bytes) -> dict:
+    """Translate an app settings file into command-line options: HVSRConfig fields plus processing choices.
+    Returns dict(config={field: value}, mode "noise"/"earthquake", sens, detrend, band, despike, s_window_s)."""
+    if isinstance(data, (str, bytes)):
+        data = json.loads(data)
+    s = data.get("settings", data)
+    cfg = {f: s[k] for k, f in HVSR_FIELDS.items() if k in s}
+    if "h_combine" in cfg and cfg["h_combine"] in ("rotdpp", "azimuth"):
+        cfg["combine_before_smoothing"] = False
+    if "h_at" in s:
+        cfg["anti_trigger"] = next((v for k, v in AT_LABELS.items() if str(s["h_at"]).startswith(k)), "stalta")
+    if s.get("h_sfilt") and "h_sblo" in s and "h_sbhi" in s:
+        cfg["stalta_band"] = (float(s["h_sblo"]), float(s["h_sbhi"]))
+    if "min_curves" in cfg:
+        cfg["min_curves"] = int(cfg["min_curves"])
+    band = (float(s["bp_lo"]), float(s["bp_hi"])) if s.get("use_bp") and "bp_lo" in s and "bp_hi" in s else None
+    return dict(config=cfg, mode="earthquake" if str(s.get("mode", "")).startswith("Earthquake") else "noise",
+                sens=float(s.get("sens", 1.0)), detrend=bool(s.get("detrend", True)), band=band,
+                despike=bool(s.get("despike", False)), s_window_s=s.get("h_slen"))

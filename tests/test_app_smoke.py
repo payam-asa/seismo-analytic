@@ -5,7 +5,7 @@ import os
 import pytest
 
 testing = pytest.importorskip("streamlit.testing.v1")
-APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
+APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seismoanalytic", "webapp", "app.py")
 
 
 def _run(at):

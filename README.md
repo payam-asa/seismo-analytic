@@ -24,9 +24,9 @@ git clone https://github.com/payam-asa/seismo-analytic.git
 cd seismo-analytic
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt pytest
+pip install -e ".[all]"
 python -m pytest -q
-streamlit run app.py
+seismoanalytic app
 ```
 
 ### macOS and Linux (Terminal)
@@ -36,12 +36,15 @@ git clone https://github.com/payam-asa/seismo-analytic.git
 cd seismo-analytic
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt pytest
+pip install -e ".[all]"
 python -m pytest -q
-streamlit run app.py
+seismoanalytic app
 ```
 
-The tests cover HVSR, ground motion, inversion and an app smoke test; the app opens at http://localhost:8501.
+`pip install -e ".[all]"` installs the package with the web app, plotting and tests, and the `seismoanalytic`
+command (`streamlit run app.py` still works too). The tests cover HVSR, ground motion, inversion, the command line
+and an app smoke test; the app opens at http://localhost:8501. Without the web app: `pip install -e .` (library and
+command line only).
 (Don't add `# comments` after these commands: zsh, the macOS default shell, passes them on as arguments.)
 
 In the app: upload the E, N and Z files of one or more recordings, or use the synthetic demo. Readable formats:
@@ -75,6 +78,26 @@ python scripts/validate_station.py CMCA HN
 Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0, A0 and SESAME results next to
 `z-HVSR_v05_all/HVSR_station_summary.csv`.
 
+## Command line
+
+The same analysis without the browser, for many files at once: one result per station (all its records pooled) or
+per record (`--group record`).
+
+```bash
+seismoanalytic info DATA_FOLDER
+seismoanalytic hvsr --batch DATA_FOLDER --out results --plot
+seismoanalytic hvsr --batch DATA_FOLDER --settings seismoanalytic_settings.json
+seismoanalytic hvsr --batch KIKNET_FOLDER --mode earthquake --noise-min 5 --p-pad 1
+seismoanalytic hvsr --help
+```
+
+`hvsr` writes `summary.csv` (f0, A0, per-window f0 statistics, SESAME checks of every station), per station
+`<name>_hvsr.csv` (mean curve, ±1σ, σ), `<name>.hv` (Geopsy layout) and with `--plot` a PNG, and
+`settings_used.json`. `--settings` takes the settings file saved in the app (sidebar → Settings file), so batch
+results match the app; options given on the command line override it. Earthquake mode takes P and S from the file
+header when it has the event (K-NET, KiK-net: hypocentre + iasp91), otherwise picks them automatically. Triggered
+strong-motion records start only ~15 s before the trigger, hence `--noise-min 5 --p-pad 1`.
+
 ## Package layout
 
 | Module | Contents | From |
@@ -87,6 +110,10 @@ Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0,
 | `inversion.py` | Kawase et al. (2011) earthquake H/V forward model (Thomson–Haskell S and P transfer functions, sensor depth), Table 1 limits of Pornsopin et al. (2024), random + neighbourhood search, Vs30 percentiles and NEHRP classes | z03 |
 | `picking.py` | Automatic P (STA/LTA + AIC on Z) and S (AIC on the horizontals) picks; theoretical first P and S from a catalogue event (USGS) with iasp91 | new |
 | `synthetic.py` | Noise with a known resonance, for tests and the demo | new |
+| `kiknet.py` | PS-logging profiles, Vs30 of a profile, search limits for KiK-net sites, synthetic NIED files | new |
+| `settings.py` | Save/load the app settings (JSON); translate them into command-line options | new |
+| `cli.py` | The `seismoanalytic` command: `app`, `info`, `hvsr` | new |
+| `webapp/app.py` | The Streamlit app (the root `app.py` only starts it) | new |
 
 ## References
 
