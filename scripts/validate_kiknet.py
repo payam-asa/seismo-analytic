@@ -15,7 +15,7 @@ Data layout (keep it OUTSIDE this repository: NIED's terms forbid redistributing
       FKSH19/ ...
     stations.csv (optional)           station, ps_file, borehole_depth_m
 
-    python scripts/validate_kiknet.py --data ~/KiKnet            # writes validation/kiknet_*.csv/.png
+    python scripts/validate_kiknet.py --data ~/KiKnet            # writes ~/KiKnet/results/kiknet_*.csv/.png
     python scripts/validate_kiknet.py --synthetic 4              # self-test on synthetic stations (no NIED data)
 
 Options: --sensor borehole (invert borehole H/V with the sensor depth from stations.csv) or joint (surface and
@@ -24,8 +24,9 @@ unchanged when every thickness and velocity is scaled by the same factor), --win
 --limits wide|table1 (search limits: wide Japanese-site limits, or Table 1 of Pornsopin et al. 2024 by f0 group),
 --n-random, --min-events, --snr.
 
-Acknowledgement for publications: "Strong-motion data were provided by NIED (K-NET, KiK-net)", and send NIED a copy
-of the paper (their terms of use).
+NIED's data policy (https://www.mowlas.bosai.go.jp/policy/guideline/) counts data derived from its records as its
+data and prohibits redistribution: results go to DATA/results by default, and kiknet_* outputs are git-ignored.
+Publications: acknowledge NIED K-NET, KiK-net (https://doi.org/10.17598/NIED.0004) and send NIED a copy.
 """
 from __future__ import annotations
 
@@ -363,7 +364,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", help="folder with one sub-folder per KiK-net station (outside this repository)")
     ap.add_argument("--stations", default=None, help="optional CSV: station, ps_file, borehole_depth_m")
-    ap.add_argument("--out", default=os.path.join(REPO, "validation"))
+    ap.add_argument("--out", default=None,
+                    help="results folder; default DATA/results. NIED counts derived data (H/V curves, Vs30 per "
+                         "station) as its data too: keep results outside this repository unless NIED agrees")
     ap.add_argument("--sensor", choices=("surface", "borehole", "joint"), default="surface",
                     help="joint = surface and borehole H/V inverted together (needs borehole_depth_m)")
     ap.add_argument("--window", choices=("S", "S_coda"), default="S_coda")
@@ -377,14 +380,18 @@ def main():
     if args.synthetic:
         tmp = tempfile.mkdtemp(prefix="kiknet_synthetic_")
         make_synthetic(tmp, args.synthetic)
-        out = args.out if args.out != os.path.join(REPO, "validation") else os.path.join(tmp, "results")
+        out = args.out or os.path.join(tmp, "results")
         print(f"synthetic stations in {tmp}; results in {out}")
         run(tmp, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
             os.path.join(tmp, "stations.csv"))
         return
     if not args.data:
         ap.error("--data is required (or --synthetic N)")
-    run(args.data, args.out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
+    out = args.out or os.path.join(args.data, "results")
+    if inside_repo(out):
+        print(f"Note: {out} is inside the repository. NIED's data policy covers derived data; do not commit these "
+              "results unless NIED has agreed (they are excluded by .gitignore).")
+    run(args.data, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
         args.stations)
 
 
