@@ -15,6 +15,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from .inversion import nehrp
+
 # Search limits for Japanese KiK-net sites, independent of the Thai Table 1 (Pornsopin et al. 2024): typically a
 # few to tens of metres of soil over weathered rock and rock. Three layers over a half-space, as in inversion.py.
 WIDE_BOUNDS = {"h": [(2, 20), (5, 50), (10, 150)],
@@ -108,6 +110,59 @@ def profile_steps(prof: pd.DataFrame, zmax: float):
         zs.append(zmax)
         vs.append(vs[-1])
     return np.array(zs), np.array(vs)
+
+
+# ---------------------------------------------------------------- Zhu et al. (2020) site database and H/V curves
+# Zhu, C., Weatherill, G., Cotton, F., Pilz, M., Kwak, D. Y., Kawase, H. (2020). An open-source site database of
+# strong-motion stations in Japan: K-NET and KiK-net. V. v1.0.0. GFZ Data Services.
+# https://doi.org/10.5880/GFZ.2.1.2020.006 (CC BY 4.0). Downloaded by the user; never committed here.
+ZHU_COLUMNS = {"Site Code": "station", "Network": "network", "Prefecture": "prefecture", "Site Name": "site_name",
+               "Zborehole": "borehole_depth_m", "VS30": "vs30_log", "VS Inversion": "vs_inversion",
+               "Number of Recordings Ne": "n_recordings", "f0, HV": "f0_zhu_Hz", "A0, HV": "A0_zhu",
+               "No.of Sign. Peaks": "n_peaks_zhu"}
+
+
+def read_zhu_site_database(path: str) -> pd.DataFrame:
+    """The SiteData sheet of the Zhu et al. (2020) site database (.xlsx): three header rows (group, subgroup,
+    column name) and a units row. Returns the columns in ZHU_COLUMNS (renamed) plus latitude and longitude
+    (JGD2000). Column names are matched after stripping spaces, so small spacing changes between versions do not
+    matter; the first match wins (VS30 of the PS-logging profile comes before the J-SHIS VS30)."""
+    raw = pd.read_excel(path, sheet_name="SiteData", header=None)
+    names = [re.sub(r"\s+", " ", str(v)).strip() for v in raw.iloc[2]]
+    want = {re.sub(r"\s+", " ", k).strip(): v for k, v in ZHU_COLUMNS.items()}
+    cols = {}
+    for i, n in enumerate(names):
+        if n in want and want[n] not in cols.values():
+            cols[i] = want[n]
+    lat = names.index("Latitude")                      # first Latitude/Longitude pair: JGD2000
+    cols[lat], cols[lat + 1] = "latitude", "longitude"
+    df = raw.iloc[4:, list(cols)].copy()
+    df.columns = list(cols.values())
+    for c in df.columns:
+        if c not in ("station", "network", "prefecture", "site_name"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df.dropna(subset=["station"]).reset_index(drop=True)
+
+
+def select_kiknet_stations(db: pd.DataFrame, per_class: int = 3, min_recordings: int = 50,
+                           min_borehole_m: float = 100.0, f0_range=(0.8, 12.0), min_A0: float = 3.0) -> pd.DataFrame:
+    """Validation stations: KiK-net sites with a logged Vs30, no Vs inversion in the profile, a borehole at least
+    min_borehole_m deep, one significant H/V peak (Zhu et al.) inside f0_range with amplitude >= min_A0, and at
+    least min_recordings records. Per NEHRP class, the per_class stations with the most recordings."""
+    k = db[(db["network"] == "KiK-net") & db["vs30_log"].notna() & (db["vs_inversion"] == 0)
+           & (db["borehole_depth_m"] >= min_borehole_m) & (db["n_peaks_zhu"] == 1)
+           & db["f0_zhu_Hz"].between(*f0_range) & (db["A0_zhu"] >= min_A0)
+           & (db["n_recordings"] >= min_recordings)].copy()
+    k["nehrp_log"] = k["vs30_log"].map(nehrp)
+    k = k.sort_values(["nehrp_log", "n_recordings"], ascending=[True, False])
+    return k.groupby("nehrp_log", group_keys=False).head(per_class).reset_index(drop=True)
+
+
+def read_zhu_hvsr(text: str) -> dict:
+    """An HVSR_D_*.txt file of Zhu et al. (2020): two columns, frequency (Hz) and mean earthquake H/V. Returns
+    the same dict shape as hvsr.read_geopsy_hv (freq, hv), so hvsr.compare_curves accepts it."""
+    a = np.loadtxt(_io.StringIO(text), ndmin=2)
+    return dict(freq=a[:, 0], hv=a[:, 1], lo=None, hi=None, meta={"source": "Zhu et al. (2020)"})
 
 
 # ---------------------------------------------------------------- synthetic NIED ASCII files (tests and demos)

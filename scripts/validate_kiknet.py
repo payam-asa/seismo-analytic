@@ -22,7 +22,9 @@ Options: --sensor borehole (invert borehole H/V with the sensor depth from stati
 borehole H/V together: the borehole curve at a known depth fixes the absolute velocities; a surface H/V alone is
 unchanged when every thickness and velocity is scaled by the same factor), --window S|S_coda,
 --limits wide|table1 (search limits: wide Japanese-site limits, or Table 1 of Pornsopin et al. 2024 by f0 group),
---n-random, --min-events, --snr.
+--n-random, --min-events, --snr, --zhu DIR (folder with the HVSR_D_KiK_<station>.txt curves of Zhu et al. 2020,
+https://doi.org/10.5880/GFZ.2.1.2020.006: our mean earthquake H/V is compared with theirs as an independent check).
+Choose the stations with scripts/select_kiknet_stations.py.
 
 NIED's data policy (https://www.mowlas.bosai.go.jp/policy/guideline/) counts data derived from its records as its
 data and prohibits redistribution: results go to DATA/results by default, and kiknet_* outputs are git-ignored.
@@ -45,12 +47,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 
-from seismoanalytic.hvsr import HVSRConfig, ehvsr_curves, site_stats  # noqa: E402
+from seismoanalytic.hvsr import HVSRConfig, compare_curves, ehvsr_curves, site_stats  # noqa: E402
 from seismoanalytic.inversion import (TABLE1_PORNSOPIN2024, InvConfig, _ko_operator, forward_hv,  # noqa: E402
                                       group_for, nehrp, run_inversion, tf_vertical, vs30_of)
 from seismoanalytic.io import read_obspy_files  # noqa: E402
-from seismoanalytic.kiknet import (WIDE_BOUNDS, profile_steps, read_ps_log, vs30_from_profile,  # noqa: E402
-                                   write_nied_ascii)
+from seismoanalytic.kiknet import (WIDE_BOUNDS, profile_steps, read_ps_log, read_zhu_hvsr,  # noqa: E402
+                                   vs30_from_profile, write_nied_ascii)
 from seismoanalytic.picking import pick_ps, theoretical_ps  # noqa: E402
 
 NIED_EXT = re.compile(r"\.(NS|EW|UD)[12]?$", re.I)
@@ -84,6 +86,15 @@ def find_ps_file(data: str, sta: str, table: pd.DataFrame | None):
              if re.search(r"ps|log|profile|vs", os.path.basename(p), re.I) and p.lower().endswith((".csv", ".txt",
                                                                                                      ".dat", ".tsv"))]
     return cands[0] if cands else None
+
+
+def find_zhu_curve(zhu_dir: str | None, sta: str):
+    """Zhu et al. (2020) earthquake H/V of a station (HVSR_D_KiK_<sta>.txt or HVSR_D_K_<sta>.txt), or None."""
+    if not zhu_dir:
+        return None
+    for p in sorted(glob.glob(os.path.join(zhu_dir, "**", f"HVSR_D_*_{sta}.txt"), recursive=True)):
+        return read_zhu_hvsr(open(p, encoding="utf-8", errors="replace").read())
+    return None
 
 
 def arrival_times(rec):
@@ -150,7 +161,7 @@ def vs_percentiles(models: dict, zmax: float, n_max: int = 2000, seed: int = 0):
 # ---------------------------------------------------------------- the validation
 def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", limits: str = "wide",
         n_random: int = 20000, min_events: int = 3, snr: float = 5.0, stations_csv: str | None = None,
-        make_figures: bool = True, verbose: bool = True) -> pd.DataFrame:
+        make_figures: bool = True, verbose: bool = True, zhu_dir: str | None = None) -> pd.DataFrame:
     if inside_repo(data):
         raise SystemExit(f"{data} is inside the repository. Keep NIED data outside it (no redistribution).")
     table = pd.read_csv(stations_csv) if stations_csv else None
@@ -218,8 +229,14 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                    in_p16_p84=inv["vs30_p16"] <= vs30_log <= inv["vs30_p84"],
                    in_p05_p95=inv["vs30_p05"] <= vs30_log <= inv["vs30_p95"],
                    nehrp_agree=inv["nehrp_median"] == nehrp(vs30_log), limits=limits, sensor=sensor, window=window)
+        zhu = find_zhu_curve(zhu_dir, sta)
+        if zhu is not None and sensor != "borehole":
+            cz = compare_curves(fg, d["hv"], zhu, 0.2, 20.0)
+            if cz.get("n", 0) >= 3:
+                row.update(f0_zhu_Hz=cz["f0_ref"], f0_vs_zhu_pct=cz["f0_diff_pct"], A0_zhu=cz["A0_ref"],
+                           hv_vs_zhu_median_pct=cz["median_abs_diff_pct"])
         rows.append(row)
-        prof.append((sta, log, inv, d, row))
+        prof.append((sta, log, inv, d, row, th, zhu))
         if verbose:
             print(f"{sta}: {len(curves)} events, f0 {f0:.2f} Hz (log model {f0_log:.2f}), Vs30 log {vs30_log:.0f} | inverted "
                   f"{inv['vs30_median']:.0f} ({inv['vs30_p16']:.0f}-{inv['vs30_p84']:.0f}) m/s")
@@ -231,6 +248,11 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         lr = np.log(ok["ratio"].astype(float))
         print(f"\nf0 against the logged profile's theoretical H/V: median |difference| "
               f"{np.median(np.abs(ok['f0_diff_pct'].astype(float))):.1f} %")
+        if "f0_vs_zhu_pct" in ok and ok["f0_vs_zhu_pct"].notna().any():
+            z = ok["f0_vs_zhu_pct"].dropna().astype(float)
+            print(f"f0 against Zhu et al. (2020) earthquake H/V at {len(z)} stations: median |difference| "
+                  f"{np.median(np.abs(z)):.1f} %; curves differ by a median "
+                  f"{ok['hv_vs_zhu_median_pct'].dropna().astype(float).median():.1f} %")
         print(f"{len(ok)} stations: median Vs30 ratio (inverted / log) {np.exp(np.median(lr)):.3f}, "
               f"RMS ln-error {np.sqrt(np.mean(lr ** 2)):.3f}, logged Vs30 inside P16-P84 at "
               f"{int(ok['in_p16_p84'].sum())}, inside P5-P95 at {int(ok['in_p05_p95'].sum())}; same NEHRP class "
@@ -274,7 +296,7 @@ def figures(ok: pd.DataFrame, prof: list, out: str):
     cols = min(n, 4)
     rws = int(np.ceil(n / cols))
     fig, axs = plt.subplots(rws, cols, figsize=(3.0 * cols, 3.6 * rws), squeeze=False)
-    for ax, (sta, log, inv, d, row) in zip(axs.flat, prof):
+    for ax, (sta, log, inv, d, row, _, _) in zip(axs.flat, prof):
         z, (p16, p50, p84) = vs_percentiles(inv["models"], 60.0)
         ax.fill_betweenx(z, p16, p84, color="#f4c542", alpha=0.6, label="inverted P16–P84")
         ax.plot(p50, z, color="#b8860b", lw=1.2, label="inverted median")
@@ -291,6 +313,27 @@ def figures(ok: pd.DataFrame, prof: list, out: str):
     axs[0][0].legend(fontsize=6, loc="lower left")
     fig.tight_layout()
     fig.savefig(os.path.join(out, "kiknet_profiles.png"), dpi=150)
+
+    fig, axs = plt.subplots(rws, cols, figsize=(3.0 * cols, 2.8 * rws), squeeze=False)
+    for ax, (sta, log, inv, d, row, th, zhu) in zip(axs.flat, prof):
+        f, hv, sg = d["freqs"], d["hv"], d["sigma_ln"]
+        ax.fill_between(f, hv * np.exp(-sg), hv * np.exp(sg), color="0.85", lw=0)
+        ax.plot(f, hv, "k-", lw=1.4, label="this study (mean ± σ)")
+        ax.plot(f, th, color="#c0392b", lw=1.0, ls="--", label="logged profile (theory)")
+        if zhu is not None:
+            ax.plot(zhu["freq"], zhu["hv"], color="#2471a3", lw=1.0, label="Zhu et al. (2020)")
+        ax.axvline(row["f0_Hz"], color="k", lw=0.5, ls=":")
+        ax.set_xscale("log")
+        ax.set_xlim(0.2, 20)
+        ax.set_title(f"{sta}: f0 {row['f0_Hz']:.2f} Hz", fontsize=8)
+        ax.set_xlabel("Frequency (Hz)", fontsize=8)
+        ax.tick_params(labelsize=7)
+    for ax in axs.flat[n:]:
+        ax.axis("off")
+    axs[0][0].set_ylabel("H/V", fontsize=8)
+    axs[0][0].legend(fontsize=6, loc="upper right")
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "kiknet_hv.png"), dpi=150)
 
 
 # ---------------------------------------------------------------- synthetic self-test (no NIED data needed)
@@ -374,6 +417,8 @@ def main():
     ap.add_argument("--n-random", type=int, default=20000)
     ap.add_argument("--min-events", type=int, default=3)
     ap.add_argument("--snr", type=float, default=5.0)
+    ap.add_argument("--zhu", default=None, metavar="DIR",
+                    help="folder with Zhu et al. (2020) HVSR_D_KiK_<station>.txt curves, for an independent f0 check")
     ap.add_argument("--synthetic", type=int, default=0, metavar="N",
                     help="self-test: make N synthetic stations in a temporary folder and run on them")
     args = ap.parse_args()
@@ -392,7 +437,7 @@ def main():
         print(f"Note: {out} is inside the repository. NIED's data policy covers derived data; do not commit these "
               "results unless NIED has agreed (they are excluded by .gitignore).")
     run(args.data, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
-        args.stations)
+        args.stations, zhu_dir=args.zhu)
 
 
 if __name__ == "__main__":

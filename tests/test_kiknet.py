@@ -131,3 +131,49 @@ def test_script_refuses_data_inside_repo():
     import validate_kiknet as vk
     with pytest.raises(SystemExit):
         vk.run(os.path.join(vk.REPO, "validation"), "/tmp/x", make_figures=False, verbose=False)
+
+
+def _fake_site_database(path):
+    """A tiny SiteData sheet in the layout of Zhu et al. (2020): group, subgroup, column-name and unit rows."""
+    names = ["No.", "Site Code", "Network", "Prefecture", "Seismograph", "Site Name", "Latitude", "Longitude",
+             "Zborehole", "VS30", "VS Inversion", "Number of Recordings Ne", "f0, HV", "A0, HV",
+             "No.of Sign. Peaks ", "VS30"]
+    rows = [  # code, net, Zb, Vs30, inversion, Ne, f0, A0, peaks, J-SHIS Vs30
+        ("AAAH01", "KiK-net", 100, 900, 0, 500, 9.0, 5.0, 1, 1),
+        ("AAAH02", "KiK-net", 100, 400, 0, 900, 5.0, 8.0, 1, 1),
+        ("AAAH03", "KiK-net", 100, 410, 0, 300, 5.0, 8.0, 1, 1),
+        ("AAAH04", "KiK-net", 100, 250, 1, 900, 2.0, 9.0, 1, 1),   # Vs inversion: out
+        ("AAAH05", "KiK-net", 50, 250, 0, 900, 2.0, 9.0, 1, 1),    # shallow borehole: out
+        ("AAAH06", "KiK-net", 200, 160, 0, 400, 1.5, 7.0, 1, 1),
+        ("AAAH07", "KiK-net", 200, 170, 0, 400, 1.5, 7.0, 2, 1),   # two peaks: out
+        ("AAA001", "K-NET", 20, 300, 0, 900, 3.0, 6.0, 1, 1),      # K-NET: out
+    ]
+    body = [[i + 1, c, n, "X", "s", "N", 35.0, 139.0, zb, v, inv, ne, f0, a0, pk, js]
+            for i, (c, n, zb, v, inv, ne, f0, a0, pk, js) in enumerate(rows)]
+    head = [["Basic Information"] + [None] * 15, [None] * 16, names, [None] * 16]
+    with pd.ExcelWriter(path) as w:
+        pd.DataFrame(head + body).to_excel(w, sheet_name="SiteData", header=False, index=False)
+
+
+def test_zhu_site_database_and_station_selection(tmp_path):
+    from seismoanalytic.kiknet import read_zhu_site_database, select_kiknet_stations
+    p = tmp_path / "db.xlsx"
+    _fake_site_database(p)
+    db = read_zhu_site_database(str(p))
+    assert len(db) == 8 and db.loc[0, "vs30_log"] == 900        # first VS30 (PS logging), not J-SHIS
+    sel = select_kiknet_stations(db, per_class=1)
+    assert list(sel["station"]) == ["AAAH01", "AAAH02", "AAAH06"]  # B, C (most recordings), E
+    assert list(sel["nehrp_log"]) == ["B", "C", "E"]
+
+
+def test_zhu_hvsr_curve_is_compared(tmp_path):
+    import validate_kiknet as vk
+    from seismoanalytic.kiknet import read_zhu_hvsr
+    f = np.geomspace(0.1, 30, 200)
+    hv = 1 + 6 * np.exp(-np.log(f / 2.5) ** 2 / 0.05)
+    (tmp_path / "HVSR_D_KiK_ABCH01.txt").write_text("\n".join(f"{a:.5f}\t{b:.5f}" for a, b in zip(f, hv)))
+    ref = vk.find_zhu_curve(str(tmp_path), "ABCH01")
+    assert vk.find_zhu_curve(str(tmp_path), "XYZH09") is None
+    c = compare_curves(f, hv * 1.1, ref, 0.2, 20)
+    assert abs(c["f0_ref"] - 2.5) < 0.1 and abs(c["median_abs_diff_pct"] - 10) < 0.5
+    assert read_zhu_hvsr("0.1 1.0\n0.2 2.0\n")["hv"].tolist() == [1.0, 2.0]

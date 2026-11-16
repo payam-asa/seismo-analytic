@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- KiK-net validation: `scripts/select_kiknet_stations.py` chooses the stations from the Zhu et al. (2020) site
+  database by a fixed rule (`kiknet.read_zhu_site_database`, `kiknet.select_kiknet_stations`);
+  `validate_kiknet.py --zhu DIR` compares our earthquake H/V and f0 with Zhu et al.'s curves
+  (`kiknet.read_zhu_hvsr`) and draws `kiknet_hv.png` (our curve, the logged profile's theoretical curve, Zhu et al.).
 - Installable package with a command line: `pip install -e ".[all]"` (extras: app, plot, test, all) gives the
   `seismoanalytic` command (`app` starts the web app; `info` lists records; `hvsr` batch-processes folders:
   ambient noise or earthquakes, per station or per record, CSV / Geopsy .hv / PNG outputs, `summary.csv`,

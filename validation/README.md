@@ -87,6 +87,25 @@ logged profile. NIED waveform files stay outside this repository, and so do the 
 counts derived data as NIED data and prohibits redistribution, so results are written to `DATA/results` and
 `validation/kiknet_*` is git-ignored. Only results NIED agrees to may be published here.
 
+**Stations.** `scripts/select_kiknet_stations.py` chooses them from the site database of Zhu et al. (2020)
+(download it yourself; CC BY 4.0) by a fixed rule: KiK-net, logged Vs30, no Vs inversion in the profile, borehole
+≥ 100 m, one significant earthquake-H/V peak between 0.8 and 12 Hz with A0 ≥ 3, ≥ 50 recordings; per NEHRP class
+the three stations with the most recordings. With v1.0.0 of the database this gives
+
+| NEHRP | Stations |
+|---|---|
+| B | IWTH18, TCGH14, IWTH14 |
+| C | FKSH12, IBRH16, IBRH15 |
+| D | IBRH11, TCGH16, IBRH13 |
+| E | SZOH42, SZOH35, AICH12 (the only three class-E sites that pass) |
+
+**Independent check.** With `--zhu DIR` (Zhu et al.'s `HVSR_D_KiK_<station>.txt` curves) the script also compares
+our mean earthquake H/V and f0 with theirs (`f0_vs_zhu_pct`, `hv_vs_zhu_median_pct`), and `kiknet_hv.png` shows
+our curve, the theoretical curve of the logged profile and Zhu et al.'s curve per station.
+
+    python scripts/select_kiknet_stations.py --db ~/kik_data/site_db.xlsx --out ~/kik_data
+    python scripts/validate_kiknet.py --data ~/kik_data --stations ~/kik_data/stations.csv --sensor joint --zhu ~/kik_data/zhu_hvsr
+
 Two findings from the synthetic self-test (`--synthetic N`, stations with known profiles written as NIED files):
 
 1. **The forward model must be smoothed like the data.** Comparing a Konno–Ohmachi-smoothed observed curve with
@@ -101,3 +120,7 @@ Two findings from the synthetic self-test (`--synthetic N`, stations with known 
    (`--sensor joint`, `run_inversion(..., extra=[...])`) recovered Vs30 within 0–9 % on four synthetic stations
    (NEHRP class right at 4/4; f0 within 6.5 %). The P16–P84 ranges are narrower than the actual errors: the
    acceptance rule gives conditional ranges, not full uncertainties.
+
+References for this section: Zhu, C., Weatherill, G., Cotton, F., Pilz, M., Kwak, D. Y., Kawase, H. (2020). An
+open-source site database of strong-motion stations in Japan: K-NET and KiK-net. V. v1.0.0. GFZ Data Services.
+https://doi.org/10.5880/GFZ.2.1.2020.006. NIED (2019). NIED K-NET, KiK-net. https://doi.org/10.17598/NIED.0004.
