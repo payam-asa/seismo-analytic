@@ -83,9 +83,11 @@ def find_ps_file(data: str, sta: str, table: pd.DataFrame | None):
         if isinstance(f, str) and f:
             return f if os.path.isabs(f) else os.path.join(data, f)
     cands = [p for p in glob.glob(os.path.join(data, "**", f"*{sta}*"), recursive=True)
-             if re.search(r"ps|log|profile|vs|soil", os.path.basename(p), re.I) and p.lower().endswith((".csv", ".txt",
-                                                                                                     ".dat", ".tsv"))]
-    return cands[0] if cands else None
+             if p.lower().endswith((".csv", ".txt", ".dat", ".tsv"))
+             and not os.path.basename(p).upper().startswith("HVSR_")          # Zhu et al. H/V curves
+             and re.search(r"soil|ps|log|profile|vs", os.path.basename(p), re.I)]
+    rank = lambda p: (0 if re.search(r"soil", os.path.basename(p), re.I) else 1, len(p))  # noqa: E731
+    return sorted(cands, key=rank)[0] if cands else None
 
 
 def find_zhu_curve(zhu_dir: str | None, sta: str):

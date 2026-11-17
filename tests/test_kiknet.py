@@ -192,3 +192,12 @@ def test_nied_soil_condition_file():
     assert np.isnan(p["bottom_m"].iloc[-1]) and p["vp_m_s"].iloc[-1] == 4000
     vs30, extrap, covered = vs30_from_profile(p)
     assert abs(vs30 - 30 / (4 / 150 + 11 / 300 + 15 / 600)) < 1e-6 and not extrap
+
+
+def test_profile_finder_skips_zhu_curves(tmp_path):
+    import validate_kiknet as vk
+    (tmp_path / "zhu").mkdir()
+    (tmp_path / "zhu" / "HVSR_D_KiK_ABCH01.txt").write_text("0.1 1.0\n")
+    (tmp_path / "ABCH01").mkdir()
+    (tmp_path / "ABCH01" / "ABCH01_soil_data.txt").write_text("x")
+    assert vk.find_ps_file(str(tmp_path), "ABCH01", None).endswith("ABCH01_soil_data.txt")
