@@ -177,3 +177,18 @@ def test_zhu_hvsr_curve_is_compared(tmp_path):
     c = compare_curves(f, hv * 1.1, ref, 0.2, 20)
     assert abs(c["f0_ref"] - 2.5) < 0.1 and abs(c["median_abs_diff_pct"] - 10) < 0.5
     assert read_zhu_hvsr("0.1 1.0\n0.2 2.0\n")["hv"].tolist() == [1.0, 2.0]
+
+
+def test_nied_soil_condition_file():
+    """Layout of NIED's 'Soil condition data' download (values made up, not NIED data)."""
+    text = (" No Thickness   Depth    Vp       Vs\n"
+            "        (m)       (m)    (m/s)    (m/s)\n"
+            " 1,    4.00,    4.00,  400.00,  150.00\n"
+            " 2,   11.00,   15.00, 1200.00,  300.00\n"
+            " 3,   15.00,   30.00, 1800.00,  600.00\n"
+            " 4, -------, -------, 4000.00, 1800.00\n")
+    p = read_ps_log(text, "XXXH01_soil.txt")
+    assert p["top_m"].tolist() == [0, 4, 15, 30]
+    assert np.isnan(p["bottom_m"].iloc[-1]) and p["vp_m_s"].iloc[-1] == 4000
+    vs30, extrap, covered = vs30_from_profile(p)
+    assert abs(vs30 - 30 / (4 / 150 + 11 / 300 + 15 / 600)) < 1e-6 and not extrap

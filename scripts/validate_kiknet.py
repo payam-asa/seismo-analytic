@@ -83,7 +83,7 @@ def find_ps_file(data: str, sta: str, table: pd.DataFrame | None):
         if isinstance(f, str) and f:
             return f if os.path.isabs(f) else os.path.join(data, f)
     cands = [p for p in glob.glob(os.path.join(data, "**", f"*{sta}*"), recursive=True)
-             if re.search(r"ps|log|profile|vs", os.path.basename(p), re.I) and p.lower().endswith((".csv", ".txt",
+             if re.search(r"ps|log|profile|vs|soil", os.path.basename(p), re.I) and p.lower().endswith((".csv", ".txt",
                                                                                                      ".dat", ".tsv"))]
     return cands[0] if cands else None
 

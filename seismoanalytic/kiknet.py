@@ -30,6 +30,37 @@ _VS = re.compile(r"^\s*vs|s[-_ ]?wave|vs\s*\(|shear", re.I)
 _VP = re.compile(r"^\s*vp|p[-_ ]?wave|vp\s*\(", re.I)
 
 
+def _read_nied_soil(lines: list, name: str) -> pd.DataFrame:
+    """NIED 'Soil condition data' (station information page, K-NET/KiK-net):
+
+         No Thickness   Depth    Vp       Vs
+                (m)       (m)    (m/s)    (m/s)
+         1,    2.00,    2.00,  500.00,  130.00
+         ...
+         5, -------, -------, 4700.00, 2100.00      <- half-space (no thickness / depth)
+
+    Depth is the bottom of each layer. Rows that are not numbered layers (the units row) are skipped."""
+    tops, bots, vps, vss = [], [], [], []
+    top = 0.0
+    for ln in lines[1:]:
+        f = [s.strip() for s in ln.split(",")]
+        if len(f) < 5 or not f[0].isdigit():
+            continue
+        num = lambda s: float(s) if re.fullmatch(r"[-+]?\d+(\.\d*)?", s) else np.nan  # noqa: E731
+        bot, vp, vs = num(f[2]), num(f[3]), num(f[4])
+        if not np.isfinite(vs) or vs <= 0:
+            continue
+        tops.append(top)
+        bots.append(bot)
+        vps.append(vp)
+        vss.append(vs)
+        if np.isfinite(bot):
+            top = bot
+    if not vss:
+        raise ValueError(f"{name}: no layers found in the NIED soil file")
+    return pd.DataFrame({"top_m": tops, "bottom_m": bots, "vs_m_s": vss, "vp_m_s": vps})
+
+
 def read_ps_log(text: str, name: str = "") -> pd.DataFrame:
     """Measured layered profile -> DataFrame(top_m, bottom_m, vs_m_s[, vp_m_s]).
 
@@ -43,7 +74,9 @@ def read_ps_log(text: str, name: str = "") -> pd.DataFrame:
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if not lines:
         raise ValueError(f"{name}: empty profile file")
-    sep = "," if "," in lines[0] else ("\t" if "\t" in lines[0] else r"\s+")
+    if re.search(r"thickness", lines[0], re.I) and re.search(r"\bvs\b", lines[0], re.I):
+        return _read_nied_soil(lines, name)
+    sep ="," if "," in lines[0] else ("\t" if "\t" in lines[0] else r"\s+")
     df = pd.read_csv(_io.StringIO("\n".join(lines)), sep=sep, engine="python")
     cols = list(df.columns)
     pick = lambda rx, excl=(): next((c for c in cols if rx.search(str(c)) and c not in excl), None)  # noqa: E731
