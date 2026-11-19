@@ -27,3 +27,4 @@ validation/kiknet_*
 *.ew*
 *.ns*
 *.ud*
+*.egg-info/
