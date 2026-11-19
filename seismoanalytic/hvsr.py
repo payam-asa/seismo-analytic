@@ -538,6 +538,52 @@ def ehvsr_curves(data: dict, fs: float, tp: float, ts: float, cfg: HVSRConfig):
     return curves, info
 
 
+def _eq_window_h(data: dict, fs: float, tp: float, ts: float, cfg: HVSRConfig, window: str):
+    """Smoothed horizontal spectrum of one record in an EHVSR window and the frequencies where every horizontal
+    component has SNR >= cfg.snr_min against the pre-P noise. Returns (H, valid, T, note)."""
+    g = cfg.grid
+    n, edge = len(data["Z"]), int(cfg.edge_s * fs)
+    n0, n1 = edge, int((tp - cfg.p_pad_s) * fs)
+    if n1 - n0 < cfg.noise_min_s * fs:
+        return None, None, 0.0, f"pre-P noise only {(n1 - n0) / fs:.0f} s"
+    dur = cfg.eq_windows[window]
+    s0 = max(int((ts - cfg.s_pre_s) * fs), edge)
+    s1 = n - edge if dur is None else min(s0 + int(dur * fs), n - edge)
+    T = (s1 - s0) / fs
+    if T < cfg.s_min_s:
+        return None, None, T, f"window only {T:.0f} s"
+    nspec = smoothed_spectra({c: data[c][n0:n1] for c in "ENZ"}, 1.0 / fs, g, cfg.ko_b, cfg.taper, pad=cfg.fft_pad)
+    spec = spectra_for_hv({c: data[c][s0:s1] for c in "ENZ"}, 1.0 / fs, cfg)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        snr = np.min([spec[c] / nspec[c] for c in "EN"], axis=0)
+    valid = (snr >= cfg.snr_min) & (g >= cfg.eq_min_cycles / T) & (g >= 3.0 / ((n1 - n0) / fs))
+    return h_spectrum(spec, cfg), valid, T, ""
+
+
+def spectral_ratio(num: dict, den: dict, fs: float, t_num: tuple, t_den: tuple, cfg: HVSRConfig,
+                   window: str = "S_coda"):
+    """Horizontal spectral ratio of two records of the same event, e.g. KiK-net surface / borehole (SBSR): the
+    smoothed horizontal spectrum (combined as for H/V) of each record in the same kind of S window, each masked
+    where its own SNR against its pre-P noise is below cfg.snr_min. t_num, t_den = (P, S) in s from each record's
+    start. Returns (ratio or None, info)."""
+    hn, vn, tn, note_n = _eq_window_h(num, fs, *t_num, cfg, window)
+    hd, vd, td, note_d = _eq_window_h(den, fs, *t_den, cfg, window)
+    if hn is None or hd is None:
+        return None, dict(note="; ".join(x for x in (note_n and f"numerator: {note_n}",
+                                                       note_d and f"denominator: {note_d}") if x))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = hn / hd
+    ok = vn & vd & np.isfinite(r) & (r > 0)
+    r[~ok] = np.nan
+    info = dict(win_s=round(min(tn, td), 1), n_valid=int(ok.sum()))
+    if ok.sum() < 5:
+        info["note"] = f"SNR < {cfg.snr_min:g} almost everywhere"
+        return None, info
+    g = cfg.grid
+    info["band_Hz"] = f"{g[ok].min():.2f}-{g[ok].max():.2f}"
+    return r, info
+
+
 # ---------------------------------------------------------------- one curve type at one site
 def site_stats(curves, win_len: float, cfg: HVSRConfig):
     """Mean curve, peaks, per-curve f0 statistics and SESAME for one curve type (z05 `station_stats`).

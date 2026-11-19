@@ -23,7 +23,10 @@ borehole H/V together: the borehole curve at a known depth fixes the absolute ve
 unchanged when every thickness and velocity is scaled by the same factor), --window S|S_coda,
 --limits wide|table1 (search limits: wide Japanese-site limits, or Table 1 of Pornsopin et al. 2024 by f0 group),
 --n-random, --min-events, --snr, --zhu DIR (folder with the HVSR_D_KiK_<station>.txt curves of Zhu et al. 2020,
-https://doi.org/10.5880/GFZ.2.1.2020.006: our mean earthquake H/V is compared with theirs as an independent check).
+https://doi.org/10.5880/GFZ.2.1.2020.006: our mean earthquake H/V is compared with theirs as an independent check),
+--sbsr (also fit the surface/borehole horizontal spectral ratio of each event pair: it ties the travel time between
+the sensors and so the depth of the velocity contrasts; writes kiknet_sbsr.png), --increasing (Vs increases with
+depth in every accepted model).
 Choose the stations with scripts/select_kiknet_stations.py.
 
 Outputs: kiknet_vs30.csv (one row per station; rej_<reason> = surface records rejected for each reason),
@@ -51,9 +54,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
 
-from seismoanalytic.hvsr import HVSRConfig, compare_curves, ehvsr_curves, site_stats  # noqa: E402
+from seismoanalytic.hvsr import (HVSRConfig, compare_curves, curve_stats, ehvsr_curves, site_stats,  # noqa: E402
+                                 spectral_ratio)
 from seismoanalytic.inversion import (TABLE1_PORNSOPIN2024, InvConfig, _ko_operator, forward_hv,  # noqa: E402
-                                      group_for, nehrp, run_inversion, tf_vertical, vs30_of)
+                                      forward_sbsr, group_for, nehrp, run_inversion, tf_vertical, vs30_of)
 from seismoanalytic.io import read_obspy_files  # noqa: E402
 from seismoanalytic.kiknet import (WIDE_BOUNDS, profile_steps, read_ps_log, read_zhu_hvsr,  # noqa: E402
                                    vs30_from_profile, write_nied_ascii)
@@ -103,23 +107,34 @@ def find_zhu_curve(zhu_dir: str | None, sta: str):
     return None
 
 
+LATE_PICK_FRAC = 0.6     # an automatic P pick later than this fraction of the record is taken as a pick on noise
+
+
 def arrival_times(rec):
+    """(P, S, how, iasp91_note): iasp91 times from the header event when they fall inside the record, else
+    automatic picks. iasp91_note says why the header times were not used ('' when they were)."""
     m = rec.meta
     need = ("origin", "ev_lat", "ev_lon", "ev_depth_km", "sta_lat", "sta_lon")
+    note = "no event in header"
     if all(k in m for k in need):
         t = theoretical_ps(rec.t0, m["origin"], m["ev_lat"], m["ev_lon"], m["ev_depth_km"], m["sta_lat"], m["sta_lon"])
         if np.isfinite(t["P"]) and np.isfinite(t["S"]) and 0 < t["P"] < t["S"] < rec.duration:
-            return float(t["P"]), float(t["S"]), "iasp91"
+            return float(t["P"]), float(t["S"]), "iasp91", ""
+        note = ("P predicted before the record starts" if np.isfinite(t["P"]) and t["P"] <= 0 else
+                "P/S predicted after the record ends" if np.isfinite(t["S"]) else "iasp91 failed")
     pk = pick_ps(rec.data, rec.fs)
     if pk.p is not None and pk.s is not None:
-        return float(pk.p), float(pk.s), f"auto ({pk.quality})"
-    return None, None, "no P/S"
+        return float(pk.p), float(pk.s), f"auto ({pk.quality})", note
+    return None, None, "no P/S", note
 
 
 MIN_VALID_FREQS = 10      # an event's curve is used only with more than this many valid frequencies
 
 # rejection reasons of the per-event report, in the order they are tested
-REASONS = {"no_ps": "no P/S time (header and automatic picks failed)",
+REASONS = {"no_pair": "surface/borehole ratio: no borehole record of the same event",
+           "late_start": "record starts after the P arrival predicted from the header event (late trigger)",
+           "late_pick": f"automatic P pick in the last {100 - 100 * LATE_PICK_FRAC:.0f} % of the record (picked noise)",
+           "no_ps": "no P/S time (header and automatic picks failed)",
            "short_noise": "pre-P noise window too short",
            "short_window": "S window too short",
            "low_snr": "spectral SNR below the threshold almost everywhere",
@@ -153,12 +168,15 @@ def station_curve(files: list, position: str, window: str, cfg: HVSRConfig):
     for r in recs:
         ev = _event_row(r, position)
         events.append(ev)
-        tp, ts, how = arrival_times(r)
-        ev.update(pick=how, tp_s=tp, ts_s=ts, s_minus_p_s=(ts - tp) if tp is not None else np.nan,
-                  record_s=round(r.duration, 1))
-        if tp is None:
-            ev.update(status="no_ps", detail=how)
-            notes.append(f"{r.label}: {how}")
+        tp, ts, how, inote = arrival_times(r)
+        ev.update(pick=how, iasp91_note=inote, tp_s=tp, ts_s=ts,
+                  s_minus_p_s=(ts - tp) if tp is not None else np.nan, record_s=round(r.duration, 1))
+        late = tp is not None and how.startswith("auto") and tp > LATE_PICK_FRAC * r.duration
+        if tp is None or late:
+            status = ("late_start" if inote.startswith("P predicted before") else
+                      "late_pick" if late else "no_ps")
+            ev.update(status=status, detail="; ".join(x for x in (inote, how if late else "") if x) or how)
+            notes.append(f"{r.label}: {ev['detail']}")
             continue
         ev["noise_s"] = round(tp - cfg.p_pad_s - cfg.edge_s, 1)
         c, info = ehvsr_curves(r.data, r.fs, tp, ts, cfg)
@@ -177,6 +195,43 @@ def station_curve(files: list, position: str, window: str, cfg: HVSRConfig):
         ev.update(status=status, detail=why)
         notes.append(f"{r.label}: {why}")
     return recs, curves, wins, notes, events
+
+
+def station_sbsr(files: list, window: str, cfg: HVSRConfig, tol_s: float = 2.0):
+    """Surface/borehole horizontal spectral ratio of every event recorded by both sensors (records paired by start
+    time). Returns (ratio curves, window lengths, events) with one event row per pair (position 'sbsr')."""
+    recs = read_obspy_files(files)
+    bh = [r for r in recs if r.position == "borehole"]
+    curves, wins, events = [], [], []
+    from obspy import UTCDateTime
+    for s in (r for r in recs if r.position == "surface"):
+        b = next((r for r in bh if abs(UTCDateTime(r.t0) - UTCDateTime(s.t0)) <= tol_s and r.fs == s.fs), None)
+        ev = _event_row(s, "sbsr")
+        events.append(ev)
+        if b is None:
+            ev.update(status="no_pair", detail="no borehole record of this event")
+            continue
+        ts_ = arrival_times(s)
+        tb_ = arrival_times(b)
+        late = any(t[0] is not None and t[2].startswith("auto") and t[0] > LATE_PICK_FRAC * r.duration
+                   for t, r in ((ts_, s), (tb_, b)))
+        if ts_[0] is None or tb_[0] is None or late:
+            ev.update(status="no_ps", detail="P/S missing or picked late on one sensor")
+            continue
+        n = min(s.n, b.n)
+        r_, info = spectral_ratio({c: s.data[c][:n] for c in "ENZ"}, {c: b.data[c][:n] for c in "ENZ"}, s.fs,
+                                  ts_[:2], tb_[:2], cfg, window)
+        ev.update(pick=ts_[2], window_s=info.get("win_s", np.nan), band_Hz=info.get("band_Hz", ""),
+                  n_valid_freqs=info.get("n_valid", 0))
+        if r_ is None or info.get("n_valid", 0) <= MIN_VALID_FREQS:
+            why = info.get("note") or f"only {info.get('n_valid', 0)} valid frequencies"
+            ev.update(status="short_noise" if "noise" in why else "short_window" if "window" in why else
+                      "low_snr" if "SNR" in why else "narrow_band", detail=why)
+            continue
+        ev.update(status="used", detail="")
+        curves.append(r_)
+        wins.append(info["win_s"])
+    return curves, wins, events
 
 
 def mark_fdwra(events: list, detail: dict) -> None:
@@ -199,9 +254,9 @@ def rejection_summary(events: pd.DataFrame) -> pd.DataFrame:
     return t
 
 
-def log_hv(prof: pd.DataFrame, f: np.ndarray, ko_b: float, z: float = 0.0, damp=(0.02, 0.005)) -> np.ndarray:
-    """Theoretical earthquake H/V (Kawase et al. 2011) of the LOGGED profile, smoothed like the data. Vp from the
-    log when given, else from Vs with Poisson's ratio 0.35 (0.45 for Vs < 300 m/s); density from Vs classes."""
+def log_model(prof: pd.DataFrame) -> dict:
+    """The LOGGED profile as a model (1, L) arrays: Vp from the log when given, else from Vs with Poisson's ratio
+    0.35 (0.45 for Vs < 300 m/s); density from Vs classes."""
     vs = prof["vs_m_s"].to_numpy(float)
     if "vp_m_s" in prof and np.isfinite(prof["vp_m_s"]).all():
         vp = prof["vp_m_s"].to_numpy(float)
@@ -210,6 +265,26 @@ def log_hv(prof: pd.DataFrame, f: np.ndarray, ko_b: float, z: float = 0.0, damp=
         vp = vs * np.sqrt((2 - 2 * nu) / (1 - 2 * nu))
     rho = np.select([vs < 300, vs < 700, vs < 1500], [1700.0, 1900.0, 2100.0], 2400.0)
     h = (prof["bottom_m"] - prof["top_m"]).to_numpy(float)[:-1]
+    return dict(h=h[None, :], vs=vs[None, :], vp=vp[None, :], rho=rho[None, :])
+
+
+def log_sbsr(prof: pd.DataFrame, f: np.ndarray, ko_b: float, z_bh: float, damp=(0.02, 0.005)) -> np.ndarray:
+    """Theoretical surface/borehole ratio of the LOGGED profile, smoothed like the data."""
+    m = log_model(prof)
+    nl = m["h"].shape[1]
+    dmp = np.array([damp[0]] * nl + [damp[1]])
+    ff, W = _ko_operator(tuple(np.round(f, 10)), float(ko_b)) if ko_b else (f, None)
+    t0 = tf_vertical(m["h"], m["vs"], m["rho"], dmp, ff, 0.0)
+    tb = tf_vertical(m["h"], m["vs"], m["rho"], dmp, ff, z_bh)
+    if W is not None:
+        t0, tb = t0 @ W.T, tb @ W.T
+    return (t0 / tb)[0]
+
+
+def log_hv(prof: pd.DataFrame, f: np.ndarray, ko_b: float, z: float = 0.0, damp=(0.02, 0.005)) -> np.ndarray:
+    """Theoretical earthquake H/V (Kawase et al. 2011) of the LOGGED profile (log_model), smoothed like the data."""
+    m = log_model(prof)
+    h, vs, vp, rho = m["h"][0], m["vs"][0], m["vp"][0], m["rho"][0]
     dmp = np.array([damp[0]] * len(h) + [damp[1]])
     ff, W = _ko_operator(tuple(np.round(f, 10)), float(ko_b)) if ko_b else (f, np.eye(len(f)))
     ts = tf_vertical(h[None, :], vs[None, :], rho[None, :], dmp, ff, z)
@@ -233,7 +308,10 @@ def vs_percentiles(models: dict, zmax: float, n_max: int = 2000, seed: int = 0):
 # ---------------------------------------------------------------- the validation
 def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", limits: str = "wide",
         n_random: int = 20000, min_events: int = 3, snr: float = 5.0, stations_csv: str | None = None,
-        make_figures: bool = True, verbose: bool = True, zhu_dir: str | None = None) -> pd.DataFrame:
+        make_figures: bool = True, verbose: bool = True, zhu_dir: str | None = None, sbsr: bool = False,
+        increasing: bool = False) -> pd.DataFrame:
+    """sbsr: also fit the surface/borehole horizontal spectral ratio (needs borehole_depth_m in stations.csv).
+    increasing: accept only models whose Vs increases with depth."""
     if inside_repo(data):
         raise SystemExit(f"{data} is inside the repository. Keep NIED data outside it (no redistribution).")
     table = pd.read_csv(stations_csv) if stations_csv else None
@@ -249,7 +327,7 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         log = read_ps_log(open(ps_file, encoding="utf-8", errors="replace").read(), ps_file)
         vs30_log, extrap, covered = vs30_from_profile(log)
         z_bh = None
-        if sensor in ("borehole", "joint"):
+        if sensor in ("borehole", "joint") or sbsr:
             if table is None or "borehole_depth_m" not in table or sta not in set(table["station"]):
                 row["note"] = "borehole depth missing in stations.csv"
                 rows.append(row)
@@ -275,7 +353,8 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         row["n_kept"] = s["n_kept"]
         f0 = s["f0_Hz"] if np.isfinite(s["f0_Hz"]) else s["f_max_Hz"]
         bounds = WIDE_BOUNDS if limits == "wide" else TABLE1_PORNSOPIN2024[group_for(f0)]
-        icfg = InvConfig(bounds=bounds, sensor_z=z_sensor, n_random=n_random, ko_b=cfg.ko_b)
+        icfg = InvConfig(bounds=bounds, sensor_z=z_sensor, n_random=n_random, ko_b=cfg.ko_b,
+                         force_increasing_vs=increasing)
         fg = d["freqs"]
         band = (fg >= 0.2) & (fg <= 20) & np.isfinite(d["hv"])
         th = log_hv(log, fg, cfg.ko_b, z_sensor)
@@ -299,14 +378,32 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
             f0b = sb["f0_Hz"] if np.isfinite(sb["f0_Hz"]) else sb["f_max_Hz"]
             extra = [(db["freqs"], db["hv"], db["sigma_ln"], f0b, replace(icfg, sensor_z=z_bh))]
             row["n_events_borehole"] = len(cb)
+        ratio = None
+        if sbsr:
+            cr, wr, evr = station_sbsr(files, window, cfg)
+            events += evr
+            row["n_events_sbsr"] = len(cr)
+            if len(cr) >= min_events:
+                hv_r, _, _, sd_r, _ = curve_stats(np.array(cr, float), cfg, min(cfg.min_curves, len(cr)))
+                if np.isfinite(hv_r).sum() > MIN_VALID_FREQS:
+                    th_r = log_sbsr(log, fg, cfg.ko_b, z_bh)
+                    ratio = dict(freqs=fg, hv=hv_r, sigma_ln=sd_r, theory=th_r)
+                    extra = (extra or []) + [(fg, hv_r, sd_r, f0, replace(icfg, sensor_z=z_bh, kind="sbsr"))]
+            if ratio is None:
+                row["note"] = f"surface/borehole ratio: only {len(cr)} usable event(s); inverted without it"
         inv = run_inversion(d["freqs"], d["hv"], d["sigma_ln"], f0, icfg, extra=extra)
+        if ratio is not None:
+            best = {k: v[[0]] for k, v in inv["models"].items()}
+            ratio["best"] = forward_sbsr(best, fg, replace(icfg, sensor_z=z_bh, kind="sbsr"))[0]
+            ratio["z_bh"] = z_bh
         row.update(f0_Hz=f0, f0_log_model_Hz=f0_log, f0_diff_pct=100 * (f0 / f0_log - 1), A0=s["A0"], vs30_median=inv["vs30_median"], vs30_p05=inv["vs30_p05"],
                    vs30_p16=inv["vs30_p16"], vs30_p84=inv["vs30_p84"], vs30_p95=inv["vs30_p95"],
                    vs30_best=inv["vs30_best"], misfit_best=inv["misfit_best"], n_accepted=inv["n_accepted"],
                    nehrp_inverted=inv["nehrp_median"], ratio=inv["vs30_median"] / vs30_log,
                    in_p16_p84=inv["vs30_p16"] <= vs30_log <= inv["vs30_p84"],
                    in_p05_p95=inv["vs30_p05"] <= vs30_log <= inv["vs30_p95"],
-                   nehrp_agree=inv["nehrp_median"] == nehrp(vs30_log), limits=limits, sensor=sensor, window=window)
+                   nehrp_agree=inv["nehrp_median"] == nehrp(vs30_log), limits=limits, sensor=sensor, window=window,
+                   sbsr=ratio is not None, increasing=increasing)
         zhu = find_zhu_curve(zhu_dir, sta)
         if zhu is not None and sensor != "borehole":
             cz = compare_curves(fg, d["hv"], zhu, 0.2, 20.0)
@@ -314,7 +411,7 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                 row.update(f0_zhu_Hz=cz["f0_ref"], f0_vs_zhu_pct=cz["f0_diff_pct"], A0_zhu=cz["A0_ref"],
                            hv_vs_zhu_median_pct=cz["median_abs_diff_pct"])
         rows.append(row)
-        prof.append((sta, log, inv, d, row, th, zhu))
+        prof.append((sta, log, inv, d, row, th, zhu, ratio))
         if verbose:
             print(f"{sta}: {len(curves)} events, f0 {f0:.2f} Hz (log model {f0_log:.2f}), Vs30 log {vs30_log:.0f} | inverted "
                   f"{inv['vs30_median']:.0f} ({inv['vs30_p16']:.0f}-{inv['vs30_p84']:.0f}) m/s")
@@ -390,7 +487,7 @@ def figures(ok: pd.DataFrame, prof: list, out: str):
     cols = min(n, 4)
     rws = int(np.ceil(n / cols))
     fig, axs = plt.subplots(rws, cols, figsize=(3.0 * cols, 3.6 * rws), squeeze=False)
-    for ax, (sta, log, inv, d, row, _, _) in zip(axs.flat, prof):
+    for ax, (sta, log, inv, d, row, _, _, _) in zip(axs.flat, prof):
         z, (p16, p50, p84) = vs_percentiles(inv["models"], 60.0)
         ax.fill_betweenx(z, p16, p84, color="#f4c542", alpha=0.6, label="inverted P16–P84")
         ax.plot(p50, z, color="#b8860b", lw=1.2, label="inverted median")
@@ -409,7 +506,7 @@ def figures(ok: pd.DataFrame, prof: list, out: str):
     fig.savefig(os.path.join(out, "kiknet_profiles.png"), dpi=150)
 
     fig, axs = plt.subplots(rws, cols, figsize=(3.0 * cols, 2.8 * rws), squeeze=False)
-    for ax, (sta, log, inv, d, row, th, zhu) in zip(axs.flat, prof):
+    for ax, (sta, log, inv, d, row, th, zhu, _) in zip(axs.flat, prof):
         f, hv, sg = d["freqs"], d["hv"], d["sigma_ln"]
         ax.fill_between(f, hv * np.exp(-sg), hv * np.exp(sg), color="0.85", lw=0)
         ax.plot(f, hv, "k-", lw=1.4, label="this study (mean ± σ)")
@@ -428,6 +525,31 @@ def figures(ok: pd.DataFrame, prof: list, out: str):
     axs[0][0].legend(fontsize=6, loc="upper right")
     fig.tight_layout()
     fig.savefig(os.path.join(out, "kiknet_hv.png"), dpi=150)
+
+    rat = [p for p in prof if p[7] is not None]
+    if rat:
+        n = len(rat)
+        cols = min(n, 4)
+        rws = int(np.ceil(n / cols))
+        fig, axs = plt.subplots(rws, cols, figsize=(3.0 * cols, 2.8 * rws), squeeze=False)
+        for ax, (sta, _, _, _, row, _, _, r) in zip(axs.flat, rat):
+            f, hv, sg = r["freqs"], r["hv"], r["sigma_ln"]
+            ax.fill_between(f, hv * np.exp(-sg), hv * np.exp(sg), color="0.85", lw=0)
+            ax.plot(f, hv, "k-", lw=1.4, label="observed (mean ± σ)")
+            ax.plot(f, r["theory"], color="#c0392b", lw=1.0, ls="--", label="logged profile (theory)")
+            ax.plot(f, r["best"], color="#b8860b", lw=1.0, label="best inverted model")
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.set_xlim(0.2, 20)
+            ax.set_title(f"{sta}: surface / borehole ({r['z_bh']:.0f} m)", fontsize=8)
+            ax.set_xlabel("Frequency (Hz)", fontsize=8)
+            ax.tick_params(labelsize=7)
+        for ax in axs.flat[n:]:
+            ax.axis("off")
+        axs[0][0].set_ylabel("Spectral ratio", fontsize=8)
+        axs[0][0].legend(fontsize=6, loc="upper left")
+        fig.tight_layout()
+        fig.savefig(os.path.join(out, "kiknet_sbsr.png"), dpi=150)
 
 
 # ---------------------------------------------------------------- synthetic self-test (no NIED data needed)
@@ -474,13 +596,18 @@ def make_synthetic(folder: str, n_stations: int = 3, events: int = 3, seed: int 
             start = origin + t["P"] - 15.0                 # like KiK-net: the record starts ~15 s before P
             tp, ts = 15.0, 15.0 + t["S"] - t["P"]
             for pos, z in (("surface", 0.0), ("borehole", 100.0)):
-                hv = np.ones_like(f)
+                # horizontal = S transfer function, vertical = P transfer function at the sensor depth (scaled so
+                # that H/V is the Kawase et al. 2011 H/V): then both the H/V and the surface/borehole ratio are exact
+                tfs, tfp = np.ones_like(f), np.ones_like(f)
                 pos_f = f > 0
-                hv[pos_f] = forward_hv(a, f[pos_f], InvConfig(sensor_z=z))[0]
+                damp = InvConfig().damp
+                tfs[pos_f] = tf_vertical(a["h"], a["vs"], a["rho"], damp, f[pos_f], z)[0]
+                tfp[pos_f] = tf_vertical(a["h"], a["vp"], a["rho"], damp, f[pos_f], z)[0]
+                tfs *= np.sqrt(a["vp"][0, -1] / a["vs"][0, -1])
                 shape = np.where((f > 0.1) & (f < 30), 1.0, 0.0) * np.exp(-(f / 25.0) ** 4)
                 env = np.where(np.arange(n) / fs >= ts, np.exp(-np.clip(np.arange(n) / fs - ts, 0, None) / 15), 0)
                 comp = {}
-                for c, gain in (("Z", 1.0), ("E", hv), ("N", hv)):
+                for c, gain in (("Z", tfp), ("E", tfs), ("N", tfs)):
                     ph = np.exp(2j * np.pi * rng.random(len(f)))
                     comp[c] = np.fft.irfft(shape * gain * ph, n) * env * 2.0
                 pwin = (np.arange(n) / fs >= tp) & (np.arange(n) / fs < ts)
@@ -513,6 +640,9 @@ def main():
     ap.add_argument("--snr", type=float, default=5.0)
     ap.add_argument("--zhu", default=None, metavar="DIR",
                     help="folder with Zhu et al. (2020) HVSR_D_KiK_<station>.txt curves, for an independent f0 check")
+    ap.add_argument("--sbsr", action="store_true",
+                    help="also fit the surface/borehole spectral ratio (needs borehole_depth_m in stations.csv)")
+    ap.add_argument("--increasing", action="store_true", help="accept only models with Vs increasing with depth")
     ap.add_argument("--synthetic", type=int, default=0, metavar="N",
                     help="self-test: make N synthetic stations in a temporary folder and run on them")
     args = ap.parse_args()
@@ -522,7 +652,7 @@ def main():
         out = args.out or os.path.join(tmp, "results")
         print(f"synthetic stations in {tmp}; results in {out}")
         run(tmp, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
-            os.path.join(tmp, "stations.csv"))
+            os.path.join(tmp, "stations.csv"), sbsr=args.sbsr, increasing=args.increasing)
         return
     if not args.data:
         ap.error("--data is required (or --synthetic N)")
@@ -531,7 +661,7 @@ def main():
         print(f"Note: {out} is inside the repository. NIED's data policy covers derived data; do not commit these "
               "results unless NIED has agreed (they are excluded by .gitignore).")
     run(args.data, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
-        args.stations, zhu_dir=args.zhu)
+        args.stations, zhu_dir=args.zhu, sbsr=args.sbsr, increasing=args.increasing)
 
 
 if __name__ == "__main__":

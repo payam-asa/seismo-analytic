@@ -81,6 +81,8 @@ class InvConfig:
     nu_range: tuple = (0.20, 0.45)
     force_increasing_vs: bool = False
     sensor_z: float = 0.0          # sensor depth (m); 0 = surface. A borehole sensor sees down-going waves too.
+    kind: str = "hv"               # curve fitted: "hv" = earthquake H/V at sensor_z; "sbsr" = surface / borehole
+    #                                horizontal spectral ratio, with the borehole sensor at sensor_z
     ko_b: float = 0.0              # Konno-Ohmachi b with which the OBSERVED curve was smoothed; > 0 smooths the
     #                                forward model the same way before the misfit (else peaks are compared with
     #                                smoothed peaks: the inversion then lowers the impedance contrast, Vs30 too high)
@@ -165,6 +167,31 @@ def model_hv(m: dict, f, cfg: InvConfig) -> np.ndarray:
     return forward_hv(m, ff, cfg) @ W.T
 
 
+def forward_sbsr(m: dict, f, cfg: InvConfig, smooth: bool = True) -> np.ndarray:
+    """Surface-to-borehole spectral ratio of vertically incident S waves: |TF_S(0)| / |TF_S(z_b)| with the borehole
+    sensor at cfg.sensor_z (Thomson-Haskell, as tf_vertical). Observed ratios are a smoothed surface spectrum over a
+    smoothed borehole spectrum, so with cfg.ko_b > 0 the two transfer functions are smoothed separately (assuming a
+    source spectrum that is smooth within the window) before dividing; the borehole notches (down-going waves)
+    are then filled in as they are in the data. -> (M, F)"""
+    f = np.asarray(f, float)
+    if cfg.sensor_z <= 0:
+        raise ValueError("surface/borehole ratio needs the borehole depth (cfg.sensor_z > 0)")
+    if smooth and cfg.ko_b and cfg.ko_b > 0:
+        ff, W = _ko_operator(tuple(np.round(f, 10)), float(cfg.ko_b))
+    else:
+        ff, W = f, None
+    ts0 = tf_vertical(m["h"], m["vs"], m["rho"], cfg.damp, ff, 0.0)
+    tsb = tf_vertical(m["h"], m["vs"], m["rho"], cfg.damp, ff, cfg.sensor_z)
+    if W is not None:
+        ts0, tsb = ts0 @ W.T, tsb @ W.T
+    return ts0 / tsb
+
+
+def model_curve(m: dict, f, cfg: InvConfig) -> np.ndarray:
+    """The curve cfg.kind as it would be observed: H/V (model_hv) or surface/borehole ratio (forward_sbsr)."""
+    return forward_sbsr(m, f, cfg) if cfg.kind == "sbsr" else model_hv(m, f, cfg)
+
+
 def vs30_of(h: np.ndarray, vs: np.ndarray) -> np.ndarray:
     """Time-averaged Vs over the top 30 m (the half-space fills whatever is left)."""
     h = np.atleast_2d(h)
@@ -181,7 +208,7 @@ def evaluate(U, f, ln_obs, w, wt, cfg: InvConfig, chunk: int = 10000) -> np.ndar
     for k in range(0, len(U), chunk):
         m = unpack(U[k:k + chunk], cfg)
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            r = (np.log(model_hv(m, f, cfg)) - ln_obs[None, :]) * w[None, :]
+            r = (np.log(model_curve(m, f, cfg)) - ln_obs[None, :]) * w[None, :]
         mis = np.sqrt((wt[None, :] * r ** 2).sum(axis=1) / wt.sum())
         if cfg.force_increasing_vs:
             mis[(np.diff(m["vs"], axis=1) < 0).any(axis=1)] = np.inf
@@ -218,8 +245,10 @@ def invert(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra:
     """Random search + neighbourhood refinement. Returns all evaluated unit-cube models and their misfits.
     progress: optional callable(fraction) for a progress bar.
     extra: further curves of the same site fitted jointly, as a list of (f, hv, sigma_ln, f0, InvConfig) - e.g.
-    the borehole H/V of a KiK-net station with its sensor depth. A borehole curve fixes absolute velocities: a
-    surface H/V alone is unchanged when all thicknesses and velocities are scaled by the same factor."""
+    the borehole H/V of a KiK-net station with its sensor depth, or its surface/borehole ratio (InvConfig.kind
+    "sbsr"), which ties the travel time between the two sensors and so the depth of the velocity contrasts. A
+    borehole curve fixes absolute velocities: a surface H/V alone is unchanged when all thicknesses and velocities
+    are scaled by the same factor."""
     rng = np.random.default_rng(cfg.seed)
     obs = [_observation(f, hv_obs, sigma_ln, f0, cfg)]
     cfgs = [cfg]

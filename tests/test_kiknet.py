@@ -238,3 +238,47 @@ def test_run_writes_event_table(tmp_path):
     ev = pd.read_csv(out / "kiknet_events.csv")
     assert len(ev) == 6 and set(ev["position"]) == {"surface", "borehole"}
     assert (ev["status"] == "used").sum() == df.loc[0, "n_kept"] + df.loc[0, "n_kept_borehole"]
+
+
+def test_sbsr_forward_half_space():
+    """Uniform half-space, borehole at z: |U(0)/U(z)| = 1/|cos(2 pi f z / Vs)| (no damping)."""
+    from seismoanalytic.inversion import InvConfig, forward_sbsr
+    m = dict(h=np.array([[5.0, 5.0, 5.0]]), vs=np.full((1, 4), 400.0), rho=np.full((1, 4), 2000.0))
+    f = np.array([0.5, 1.0, 1.5, 3.0])
+    cfg = InvConfig(sensor_z=50.0, kind="sbsr", damp_soil=0.0, damp_hs=0.0)
+    r = forward_sbsr(m, f, cfg, smooth=False)[0]
+    assert np.allclose(r, 1 / np.abs(np.cos(2 * np.pi * f * 50 / 400)), rtol=1e-6)
+    with pytest.raises(ValueError):
+        forward_sbsr(m, f, InvConfig(kind="sbsr"))
+
+
+def test_sbsr_observed_matches_theory_and_late_start(tmp_path):
+    """Synthetic records: the observed surface/borehole ratio follows the true profile's ratio; a header event
+    whose P falls before the record start is labelled, not silently re-picked."""
+    from obspy import UTCDateTime
+    import validate_kiknet as vk
+    data = tmp_path / "data"
+    vk.make_synthetic(str(data), n_stations=1, events=3)
+    files = vk.station_dirs(str(data))["SYNT01"]
+    curves, _, ev = vk.station_sbsr(files, "S_coda", vk.EHV_CFG)
+    assert len(curves) == 3 and all(e["status"] == "used" and e["position"] == "sbsr" for e in ev)
+    from seismoanalytic.hvsr import curve_stats
+    hv, _, _, _, _ = curve_stats(np.array(curves), vk.EHV_CFG, 1)
+    log = pd.read_csv(data / "SYNT01" / "SYNT01_ps.csv")
+    th = vk.log_sbsr(log, vk.EHV_CFG.grid, vk.EHV_CFG.ko_b, 100.0)
+    band = (vk.EHV_CFG.grid > 1) & (vk.EHV_CFG.grid < 15) & np.isfinite(hv)
+    assert np.median(np.abs(np.log(hv[band] / th[band]))) < 0.15
+    rec = vk.read_obspy_files(files)[0]
+    rec.meta["origin"] = str(UTCDateTime(rec.meta["origin"]) - 300)
+    assert vk.arrival_times(rec)[3] == "P predicted before the record starts"
+
+
+def test_run_with_sbsr(tmp_path):
+    import validate_kiknet as vk
+    data = tmp_path / "data"
+    vk.make_synthetic(str(data), n_stations=1, events=3)
+    df = vk.run(str(data), str(tmp_path / "out"), sensor="joint", n_random=2000, make_figures=True, verbose=False,
+                stations_csv=str(data / "stations.csv"), sbsr=True, increasing=True)
+    assert bool(df.loc[0, "sbsr"]) and df.loc[0, "n_events_sbsr"] == 3
+    assert abs(np.log(df.loc[0, "ratio"])) < 0.25
+    assert (tmp_path / "out" / "kiknet_sbsr.png").exists()

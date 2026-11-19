@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- KiK-net validation, step 3 of the outlier plan: `--sbsr` fits the surface/borehole horizontal spectral ratio
+  together with the H/V curves. New `inversion.forward_sbsr` (|TF_S(0)| / |TF_S(z_b)|, each transfer function
+  Konno-Ohmachi smoothed before dividing, as the observed ratio of smoothed spectra), `InvConfig.kind`
+  ("hv" / "sbsr") and `hvsr.spectral_ratio` (horizontal spectra of two records in the same S window, each masked
+  by its own SNR). Records are paired by start time; pairs appear in `kiknet_events.csv` as position `sbsr`;
+  `kiknet_sbsr.png` shows observed, logged-profile and best-model ratios. `--increasing` accepts only models with
+  Vs increasing with depth. Synthetic self-test (4 stations): RMS ln-error 0.114 -> 0.082, NEHRP 3/4 -> 4/4.
+  The synthetic records now use the S transfer function for H and the P one for V, so both curves are exact.
+- Per-event report: new reasons `late_start` (header P predicted before the record starts) and `late_pick`
+  (automatic P pick in the last 40 % of the record, i.e. on noise); column `iasp91_note` says why the header
+  times were not used. `scripts/plot_kiknet_event.py` plots one record with its P, S, noise and S windows.
 - KiK-net validation: per-event rejection report. `validate_kiknet.py` now writes `kiknet_events.csv` (one row
   per record and sensor: magnitude, epicentral/hypocentral distance, P/S times and how they were found, pre-P noise
   and S-window lengths, valid band, the event's own f0/A0, and `status` = used or the reason it was dropped:
