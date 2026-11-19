@@ -120,19 +120,15 @@ def build_config(args) -> tuple[HVSRConfig, dict]:
 
 # ---------------------------------------------------------------- HVSR of one group of records
 def _arrivals(rec: Record, picks: str):
-    from .picking import pick_ps, theoretical_ps
-    m = rec.meta
-    if picks in ("auto-or-header", "header") and all(k in m for k in ("origin", "ev_lat", "ev_lon", "ev_depth_km",
-                                                                         "sta_lat", "sta_lon")):
-        t = theoretical_ps(rec.t0, m["origin"], m["ev_lat"], m["ev_lon"], m["ev_depth_km"], m["sta_lat"], m["sta_lon"])
-        if np.isfinite(t["P"]) and np.isfinite(t["S"]) and 0 < t["P"] < t["S"] < rec.duration:
-            return t["P"], t["S"], "header + iasp91"
-    if picks == "header":
-        return None, None, "no event header"
-    pk = pick_ps(rec.data, rec.fs)
-    if pk.p is None or pk.s is None:
-        return None, None, "automatic picking found no P/S"
-    return pk.p, pk.s, f"automatic ({pk.quality})"
+    """picks: "header" (event in the file header; NIED origins rounded to the minute get P picked on the record and
+    S = P + iasp91 S-P), "auto" (picked on the record) or "auto-or-header"."""
+    from .picking import record_arrivals
+    tp, ts, how, note = record_arrivals(rec, use_header=picks in ("auto-or-header", "header"),
+                                        use_auto=picks != "header")
+    if tp is None:
+        return None, None, ("no event header" if picks == "header" and note == "no event in header" else
+                            "no P/S" + (f" ({note})" if note else ""))
+    return tp, ts, ("header + iasp91" if how == "iasp91" else how)
 
 
 def group_hvsr(recs: list, cfg: HVSRConfig, proc: dict, eq_window: str = "S_coda", picks: str = "auto-or-header",

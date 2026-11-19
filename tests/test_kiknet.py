@@ -212,7 +212,9 @@ def test_per_event_rejection_report(tmp_path):
     files = vk.station_dirs(str(data))["SYNT01"]
     _, curves, _, _, ev = vk.station_curve(files, "surface", "S_coda", vk.EHV_CFG)
     assert len(ev) == 3 and [e["status"] for e in ev] == ["used"] * 3 and len(curves) == 3
-    assert all(e["pick"] == "iasp91" and e["epi_km"] > 0 and e["n_valid_freqs"] > 10 for e in ev)
+    # NIED-like headers (origin rounded to the minute): P picked on the record, S = P + iasp91 S-P
+    assert all(e["pick"].startswith("auto P") and e["iasp91_note"] == "header origin rounded to the minute"
+               and abs(e["tp_s"] - 15.0) < 1.0 and e["epi_km"] > 0 and e["n_valid_freqs"] > 10 for e in ev)
     _, c2, _, _, ev2 = vk.station_curve(files, "surface", "S_coda", replace(vk.EHV_CFG, noise_min_s=500.0))
     assert not c2 and {e["status"] for e in ev2} == {"short_noise"}
     _, c3, _, _, ev3 = vk.station_curve(files, "surface", "S_coda", replace(vk.EHV_CFG, snr_min=1e12))
@@ -269,8 +271,9 @@ def test_sbsr_observed_matches_theory_and_late_start(tmp_path):
     band = (vk.EHV_CFG.grid > 1) & (vk.EHV_CFG.grid < 15) & np.isfinite(hv)
     assert np.median(np.abs(np.log(hv[band] / th[band]))) < 0.15
     rec = vk.read_obspy_files(files)[0]
-    rec.meta["origin"] = str(UTCDateTime(rec.meta["origin"]) - 300)
+    rec.meta["origin"] = str(UTCDateTime(rec.meta["origin"]) - 300.5)       # origin with seconds: trusted
     assert vk.arrival_times(rec)[3] == "P predicted before the record starts"
+    assert vk.origin_is_rounded("2020-01-01T03:04:00") and not vk.origin_is_rounded("2020-01-01T03:04:07.2")
 
 
 def test_run_with_sbsr(tmp_path):

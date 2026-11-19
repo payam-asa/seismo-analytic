@@ -61,7 +61,7 @@ from seismoanalytic.inversion import (TABLE1_PORNSOPIN2024, InvConfig, _ko_opera
 from seismoanalytic.io import read_obspy_files  # noqa: E402
 from seismoanalytic.kiknet import (WIDE_BOUNDS, profile_steps, read_ps_log, read_zhu_hvsr,  # noqa: E402
                                    vs30_from_profile, write_nied_ascii)
-from seismoanalytic.picking import pick_ps, theoretical_ps  # noqa: E402
+from seismoanalytic.picking import origin_is_rounded, record_arrivals, theoretical_ps  # noqa: E402,F401
 
 NIED_EXT = re.compile(r"\.(NS|EW|UD)[12]?$", re.I)
 EHV_CFG = HVSRConfig(noise_min_s=5.0, p_pad_s=1.0, edge_s=0.5, s_min_s=10.0, min_curves=1)
@@ -111,28 +111,16 @@ LATE_PICK_FRAC = 0.6     # an automatic P pick later than this fraction of the r
 
 
 def arrival_times(rec):
-    """(P, S, how, iasp91_note): iasp91 times from the header event when they fall inside the record, else
-    automatic picks. iasp91_note says why the header times were not used ('' when they were)."""
-    m = rec.meta
-    need = ("origin", "ev_lat", "ev_lon", "ev_depth_km", "sta_lat", "sta_lon")
-    note = "no event in header"
-    if all(k in m for k in need):
-        t = theoretical_ps(rec.t0, m["origin"], m["ev_lat"], m["ev_lon"], m["ev_depth_km"], m["sta_lat"], m["sta_lon"])
-        if np.isfinite(t["P"]) and np.isfinite(t["S"]) and 0 < t["P"] < t["S"] < rec.duration:
-            return float(t["P"]), float(t["S"]), "iasp91", ""
-        note = ("P predicted before the record starts" if np.isfinite(t["P"]) and t["P"] <= 0 else
-                "P/S predicted after the record ends" if np.isfinite(t["S"]) else "iasp91 failed")
-    pk = pick_ps(rec.data, rec.fs)
-    if pk.p is not None and pk.s is not None:
-        return float(pk.p), float(pk.s), f"auto ({pk.quality})", note
-    return None, None, "no P/S", note
+    """(P, S, how, iasp91_note): see seismoanalytic.picking.record_arrivals (header origins rounded to the minute
+    get P picked on the record and S = P + iasp91 S-P)."""
+    return record_arrivals(rec)
 
 
 MIN_VALID_FREQS = 10      # an event's curve is used only with more than this many valid frequencies
 
 # rejection reasons of the per-event report, in the order they are tested
 REASONS = {"no_pair": "surface/borehole ratio: no borehole record of the same event",
-           "late_start": "record starts after the P arrival predicted from the header event (late trigger)",
+           "late_start": "record starts after the P predicted from a header origin with seconds (late trigger)",
            "late_pick": f"automatic P pick in the last {100 - 100 * LATE_PICK_FRAC:.0f} % of the record (picked noise)",
            "no_ps": "no P/S time (header and automatic picks failed)",
            "short_noise": "pre-P noise window too short",
@@ -591,7 +579,7 @@ def make_synthetic(folder: str, n_stations: int = 3, events: int = 3, seed: int 
         sta_lat, sta_lon = 36.0 + 0.2 * k, 140.0
         for e in range(events):
             ev_lat, ev_lon, dep = sta_lat + rng.uniform(0.3, 0.8), sta_lon + rng.uniform(0.3, 0.8), rng.uniform(10, 50)
-            origin = UTCDateTime(2020, 1, 1 + k, 3 + e, 0, 0)                      # UTC
+            origin = UTCDateTime(2020, 1, 1 + k, 3 + e, 0, int(rng.integers(5, 55)))   # UTC, true origin
             t = theoretical_ps(str(origin), str(origin), ev_lat, ev_lon, dep, sta_lat, sta_lon)
             start = origin + t["P"] - 15.0                 # like KiK-net: the record starts ~15 s before P
             tp, ts = 15.0, 15.0 + t["S"] - t["P"]
@@ -615,7 +603,7 @@ def make_synthetic(folder: str, n_stations: int = 3, events: int = 3, seed: int 
                     comp[c] = comp[c] + pwin * rng.standard_normal(n) * amp
                     comp[c] = comp[c] + rng.standard_normal(n) * 1e-5
                 jst_rec = (start + 15 + 9 * 3600).strftime("%Y/%m/%d %H:%M:%S")
-                jst_org = (origin + 9 * 3600).strftime("%Y/%m/%d %H:%M:%S")
+                jst_org = (origin + 9 * 3600).strftime("%Y/%m/%d %H:%M:00")   # NIED headers: whole minute
                 base = (start + 15 + 9 * 3600).strftime("%y%m%d%H%M")
                 for c, d0 in (("N", 1), ("E", 2), ("Z", 3)):
                     dirn = d0 + (3 if pos == "surface" else 0)

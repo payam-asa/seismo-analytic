@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.signal import butter, sosfiltfilt
+from scipy.signal import butter, sosfilt
 from scipy.signal.windows import tukey
 
 
@@ -59,7 +59,9 @@ def _band(x, fs, lo, hi):
     sos = butter(4, [lo, hi], btype="bandpass", fs=fs, output="sos")
     x = np.asarray(x, float)
     x = x - x.mean()
-    return sosfiltfilt(sos, x * tukey(len(x), 0.02))
+    # causal filter: a zero-phase (forward-backward) filter spreads energy ahead of a sharp onset and so
+    # biases P and S picks early (by ~2 s for a clean 1-Hz-high-passed onset)
+    return sosfilt(sos, x * tukey(len(x), 0.02))
 
 
 def sta_lta(x2, fs, sta_s, lta_s):
@@ -163,6 +165,51 @@ def theoretical_ps(record_t0: str, origin: str, ev_lat: float, ev_lon: float, de
     ts = min((a.time for a in arr if a.name.upper().startswith("S")), default=np.nan)
     shift = UTCDateTime(origin) - UTCDateTime(record_t0)
     return dict(P=shift + tp, S=shift + ts, dist_km=dist_km)
+
+
+def origin_is_rounded(origin: str) -> bool:
+    """True when an origin time has no seconds. NIED K-NET/KiK-net file headers give the origin time to the whole
+    minute, so iasp91 arrival times computed from it can be off by up to about 30 s."""
+    from obspy import UTCDateTime
+    try:
+        o = UTCDateTime(origin)
+    except Exception:  # noqa: BLE001
+        return False
+    return o.second == 0 and o.microsecond == 0
+
+
+def record_arrivals(rec, use_header: bool = True, use_auto: bool = True):
+    """P and S times (s from the record start) of a record with event metadata in rec.meta (K-NET/KiK-net header:
+    origin, ev_lat, ev_lon, ev_depth_km, sta_lat, sta_lon). Returns (P, S, how, note).
+
+    Header origin with seconds: iasp91 P and S when both fall inside the record.
+    Header origin rounded to the minute (NIED files): P is picked on the record (pick_ps) and S = P + the iasp91
+    S - P time, which does not depend on the origin time; plain iasp91 times only when no P can be picked.
+    Otherwise automatic P and S picks. `note` says why plain iasp91 times were not used ('' when they were)."""
+    m = rec.meta
+    need = ("origin", "ev_lat", "ev_lon", "ev_depth_km", "sta_lat", "sta_lon")
+    note, t, rounded = "no event in header", None, False
+    if use_header and all(k in m for k in need):
+        t = theoretical_ps(rec.t0, m["origin"], m["ev_lat"], m["ev_lon"], m["ev_depth_km"], m["sta_lat"], m["sta_lon"])
+        inside = bool(np.isfinite(t["P"]) and np.isfinite(t["S"]) and 0 < t["P"] < t["S"] < rec.duration)
+        rounded = origin_is_rounded(m["origin"])
+        if rounded:
+            note = "header origin rounded to the minute"
+        elif inside:
+            return float(t["P"]), float(t["S"]), "iasp91", ""
+        else:
+            note = ("P predicted before the record starts" if np.isfinite(t["P"]) and t["P"] <= 0 else
+                    "P/S predicted after the record ends" if np.isfinite(t["S"]) else "iasp91 failed")
+    pk = pick_ps(rec.data, rec.fs)
+    if rounded:
+        sp = float(t["S"] - t["P"]) if np.isfinite(t["S"] - t["P"]) else None
+        if pk.p is not None and sp is not None and pk.p + sp < rec.duration:
+            return float(pk.p), float(pk.p + sp), f"auto P ({pk.quality}) + iasp91 S-P", note
+    if use_auto and pk.p is not None and pk.s is not None:
+        return float(pk.p), float(pk.s), f"auto ({pk.quality})", note
+    if rounded and np.isfinite(t["P"]) and 0 < t["P"] < t["S"] < rec.duration:
+        return float(t["P"]), float(t["S"]), "iasp91 (rounded origin)", note
+    return None, None, "no P/S", note
 
 
 def find_events(record_t0: str, duration_s: float, sta_lat: float, sta_lon: float, min_mag: float = 3.5,

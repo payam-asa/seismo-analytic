@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Fix: P/S times of K-NET/KiK-net records.** NIED file headers give the origin time to the whole minute, so
+  iasp91 arrival times computed from it were off by up to about ±30 s (P predicted 0.4–27 s into records whose
+  P is at about 15 s). Events were rejected for "short pre-P noise" or "low SNR" (the noise window held the
+  P and S waves) and S windows of used events were misplaced. New `picking.record_arrivals` (used by
+  `validate_kiknet.py` and `seismoanalytic hvsr --picks header|auto-or-header`): with a rounded origin, P is
+  picked on the record and S = P + iasp91 S-P (independent of the origin time). `picking.origin_is_rounded`.
+  The synthetic test stations now write minute-rounded origins like NIED.
+- Fix: the automatic picker band-passes with a causal filter; the zero-phase filter spread energy ahead of the
+  onset and picked P about 2 s early on clean onsets.
 - KiK-net validation, step 3 of the outlier plan: `--sbsr` fits the surface/borehole horizontal spectral ratio
   together with the H/V curves. New `inversion.forward_sbsr` (|TF_S(0)| / |TF_S(z_b)|, each transfer function
   Konno-Ohmachi smoothed before dividing, as the observed ratio of smoothed spectra), `InvConfig.kind`
