@@ -1,0 +1,2 @@
+[console_scripts]
+seismoanalytic = seismoanalytic.cli:main

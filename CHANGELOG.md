@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- KiK-net validation: per-event rejection report. `validate_kiknet.py` now writes `kiknet_events.csv` (one row
+  per record and sensor: magnitude, epicentral/hypocentral distance, P/S times and how they were found, pre-P noise
+  and S-window lengths, valid band, the event's own f0/A0, and `status` = used or the reason it was dropped:
+  no_ps, short_noise, short_window, low_snr, narrow_band, fdwra) and prints a count per station and sensor.
+  `kiknet_vs30.csv` gains `n_kept` / `n_kept_borehole` (curves left after FDWRA, which removed outliers silently
+  before) and `rej_<reason>` counts. Curves with 5–10 valid frequencies were reported as "no valid band"; they are
+  now `narrow_band`.
 - KiK-net validation: `scripts/select_kiknet_stations.py` chooses the stations from the Zhu et al. (2020) site
   database by a fixed rule (`kiknet.read_zhu_site_database`, `kiknet.select_kiknet_stations`);
   `validate_kiknet.py --zhu DIR` compares our earthquake H/V and f0 with Zhu et al.'s curves

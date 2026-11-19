@@ -201,3 +201,40 @@ def test_profile_finder_skips_zhu_curves(tmp_path):
     (tmp_path / "ABCH01").mkdir()
     (tmp_path / "ABCH01" / "ABCH01_soil_data.txt").write_text("x")
     assert vk.find_ps_file(str(tmp_path), "ABCH01", None).endswith("ABCH01_soil_data.txt")
+
+
+def test_per_event_rejection_report(tmp_path):
+    """Every record gets a status; strict settings reject events for the expected reason; FDWRA flags outliers."""
+    from dataclasses import replace
+    import validate_kiknet as vk
+    data = tmp_path / "data"
+    vk.make_synthetic(str(data), n_stations=1, events=3)
+    files = vk.station_dirs(str(data))["SYNT01"]
+    _, curves, _, _, ev = vk.station_curve(files, "surface", "S_coda", vk.EHV_CFG)
+    assert len(ev) == 3 and [e["status"] for e in ev] == ["used"] * 3 and len(curves) == 3
+    assert all(e["pick"] == "iasp91" and e["epi_km"] > 0 and e["n_valid_freqs"] > 10 for e in ev)
+    _, c2, _, _, ev2 = vk.station_curve(files, "surface", "S_coda", replace(vk.EHV_CFG, noise_min_s=500.0))
+    assert not c2 and {e["status"] for e in ev2} == {"short_noise"}
+    _, c3, _, _, ev3 = vk.station_curve(files, "surface", "S_coda", replace(vk.EHV_CFG, snr_min=1e12))
+    assert not c3 and {e["status"] for e in ev3} == {"low_snr"}
+    _, c4, _, _, ev4 = vk.station_curve(files, "surface", "S_coda", replace(vk.EHV_CFG, s_min_s=1e4))
+    assert not c4 and {e["status"] for e in ev4} == {"short_window"}
+    # FDWRA: the second used event is flagged, the others keep 'used' and get their own f0
+    evs = [dict(status="used"), dict(status="low_snr"), dict(status="used"), dict(status="used")]
+    vk.mark_fdwra(evs, dict(keep=np.array([True, False, True]), curve_f0=np.array([2.0, 7.0, 2.1]),
+                            curve_A0=np.array([5.0, 3.0, 5.5])))
+    assert [e["status"] for e in evs] == ["used", "low_snr", "fdwra", "used"] and evs[3]["event_f0_Hz"] == 2.1
+    t = vk.rejection_summary(pd.DataFrame([dict(station="A", position="surface", status=e["status"]) for e in evs]))
+    assert t.loc[("A", "surface")].to_dict() == dict(records=4, used=2, low_snr=1, fdwra=1)
+
+
+def test_run_writes_event_table(tmp_path):
+    import validate_kiknet as vk
+    data = tmp_path / "data"
+    vk.make_synthetic(str(data), n_stations=1, events=3)
+    out = tmp_path / "out"
+    df = vk.run(str(data), str(out), sensor="joint", n_random=2000, make_figures=False, verbose=False,
+                stations_csv=str(data / "stations.csv"))
+    ev = pd.read_csv(out / "kiknet_events.csv")
+    assert len(ev) == 6 and set(ev["position"]) == {"surface", "borehole"}
+    assert (ev["status"] == "used").sum() == df.loc[0, "n_kept"] + df.loc[0, "n_kept_borehole"]

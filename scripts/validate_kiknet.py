@@ -26,6 +26,10 @@ unchanged when every thickness and velocity is scaled by the same factor), --win
 https://doi.org/10.5880/GFZ.2.1.2020.006: our mean earthquake H/V is compared with theirs as an independent check).
 Choose the stations with scripts/select_kiknet_stations.py.
 
+Outputs: kiknet_vs30.csv (one row per station; rej_<reason> = surface records rejected for each reason),
+kiknet_events.csv (one row per record and sensor: magnitude, distances, P/S picks, window, valid band, the event's
+own f0, and status = used or the rejection reason, see REASONS), and the figures kiknet_vs30/profiles/hv.png.
+
 NIED's data policy (https://www.mowlas.bosai.go.jp/policy/guideline/) counts data derived from its records as its
 data and prohibits redistribution: results go to DATA/results by default, and kiknet_* outputs are git-ignored.
 Publications: acknowledge NIED K-NET, KiK-net (https://doi.org/10.17598/NIED.0004) and send NIED a copy.
@@ -112,21 +116,87 @@ def arrival_times(rec):
     return None, None, "no P/S"
 
 
+MIN_VALID_FREQS = 10      # an event's curve is used only with more than this many valid frequencies
+
+# rejection reasons of the per-event report, in the order they are tested
+REASONS = {"no_ps": "no P/S time (header and automatic picks failed)",
+           "short_noise": "pre-P noise window too short",
+           "short_window": "S window too short",
+           "low_snr": "spectral SNR below the threshold almost everywhere",
+           "narrow_band": f"too few valid frequencies (<= {MIN_VALID_FREQS})",
+           "fdwra": "f0 outside the station mean ± n·σ_ln (FDWRA, Cox et al. 2020)"}
+
+
+def _epi_km(m: dict) -> float:
+    try:
+        from obspy.geodetics import gps2dist_azimuth
+        return gps2dist_azimuth(m["ev_lat"], m["ev_lon"], m["sta_lat"], m["sta_lon"])[0] / 1000.0
+    except (KeyError, TypeError, ValueError, ImportError):
+        return np.nan
+
+
+def _event_row(r, position: str) -> dict:
+    m = r.meta
+    epi = _epi_km(m)
+    dep = float(m["ev_depth_km"]) if "ev_depth_km" in m else np.nan
+    return dict(station=r.station, position=position, record=r.starttime, origin=m.get("origin", ""),
+                mag=m.get("mag", np.nan), ev_depth_km=dep, epi_km=epi, hypo_km=float(np.hypot(epi, dep)),
+                files=";".join(os.path.basename(s) for s in r.source if s))
+
+
 def station_curve(files: list, position: str, window: str, cfg: HVSRConfig):
+    """EHVSR curves of one station and sensor. Returns (records, curves, window lengths, notes, events): `events`
+    holds one dict per record with its status ('used' or a key of REASONS) and the values behind it; the
+    i-th 'used' event belongs to curves[i]."""
     recs = [r for r in read_obspy_files(files) if r.position == position]
-    curves, wins, notes = [], [], []
+    curves, wins, notes, events = [], [], [], []
     for r in recs:
+        ev = _event_row(r, position)
+        events.append(ev)
         tp, ts, how = arrival_times(r)
+        ev.update(pick=how, tp_s=tp, ts_s=ts, s_minus_p_s=(ts - tp) if tp is not None else np.nan,
+                  record_s=round(r.duration, 1))
         if tp is None:
+            ev.update(status="no_ps", detail=how)
             notes.append(f"{r.label}: {how}")
             continue
+        ev["noise_s"] = round(tp - cfg.p_pad_s - cfg.edge_s, 1)
         c, info = ehvsr_curves(r.data, r.fs, tp, ts, cfg)
-        if window in c and np.isfinite(c[window]).sum() > 10:
+        ev.update(window_s=info.get(f"{window}_win_s", np.nan), band_Hz=info.get(f"{window}_band_Hz", ""))
+        n_valid = int(np.isfinite(c[window]).sum()) if window in c else 0
+        ev["n_valid_freqs"] = n_valid
+        if window in c and n_valid > MIN_VALID_FREQS:
+            ev.update(status="used", detail="")
             curves.append(c[window])
             wins.append(info.get(f"{window}_win_s", np.nan))
-        else:
-            notes.append(f"{r.label}: {info.get('note') or info.get(f'{window}_note') or 'no valid band'}")
-    return recs, curves, wins, notes
+            continue
+        why = info.get("note") or info.get(f"{window}_note") or f"only {n_valid} valid frequencies"
+        status = ("short_noise" if info.get("note") else
+                  "short_window" if "window only" in why else
+                  "low_snr" if "SNR" in why else "narrow_band")
+        ev.update(status=status, detail=why)
+        notes.append(f"{r.label}: {why}")
+    return recs, curves, wins, notes, events
+
+
+def mark_fdwra(events: list, detail: dict) -> None:
+    """Add each used event's own f0 and A0 (searched as in site_stats) and flag the curves FDWRA removed."""
+    used = [e for e in events if e["status"] == "used"]
+    for e, keep, f0, a0 in zip(used, detail["keep"], detail["curve_f0"], detail["curve_A0"]):
+        e.update(event_f0_Hz=f0, event_A0=a0)
+        if not keep:
+            e.update(status="fdwra", detail=f"event f0 {f0:.2f} Hz")
+
+
+def rejection_summary(events: pd.DataFrame) -> pd.DataFrame:
+    """Records per station and sensor by status: used, then one column per rejection reason."""
+    if events.empty:
+        return pd.DataFrame()
+    t = pd.crosstab([events["station"], events["position"]], events["status"])
+    cols = ["used"] + [k for k in REASONS if k in t]
+    t = t.reindex(columns=cols, fill_value=0)
+    t.insert(0, "records", t.sum(axis=1))
+    return t
 
 
 def log_hv(prof: pd.DataFrame, f: np.ndarray, ko_b: float, z: float = 0.0, damp=(0.02, 0.005)) -> np.ndarray:
@@ -168,7 +238,7 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         raise SystemExit(f"{data} is inside the repository. Keep NIED data outside it (no redistribution).")
     table = pd.read_csv(stations_csv) if stations_csv else None
     cfg = replace(EHV_CFG, snr_min=snr)
-    rows, prof = [], []
+    rows, prof, events = [], [], []
     for sta, files in sorted(station_dirs(data).items()):
         row = dict(station=sta)
         ps_file = find_ps_file(data, sta, table)
@@ -186,8 +256,9 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                 continue
             z_bh = float(table.loc[table["station"] == sta, "borehole_depth_m"].iloc[0])
         z_sensor = z_bh if sensor == "borehole" else 0.0
-        recs, curves, wins, notes = station_curve(files, "borehole" if sensor == "borehole" else "surface",
-                                                  window, cfg)
+        recs, curves, wins, notes, ev = station_curve(files, "borehole" if sensor == "borehole" else "surface",
+                                                      window, cfg)
+        events += ev
         row.update(vs30_log=vs30_log, log_depth_m=covered, log_extrapolated=extrap, nehrp_log=nehrp(vs30_log),
                    n_records=len(recs), n_events=len(curves))
         if len(curves) < min_events:
@@ -200,6 +271,8 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
             rows.append(row)
             continue
         s, d = res
+        mark_fdwra(ev, d)
+        row["n_kept"] = s["n_kept"]
         f0 = s["f0_Hz"] if np.isfinite(s["f0_Hz"]) else s["f_max_Hz"]
         bounds = WIDE_BOUNDS if limits == "wide" else TABLE1_PORNSOPIN2024[group_for(f0)]
         icfg = InvConfig(bounds=bounds, sensor_z=z_sensor, n_random=n_random, ko_b=cfg.ko_b)
@@ -209,7 +282,8 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         f0_log = float(fg[band][np.argmax(np.where(band, th, -np.inf)[band])])
         extra = None
         if sensor == "joint":
-            _, cb, wb, nb = station_curve(files, "borehole", window, cfg)
+            _, cb, wb, nb, evb = station_curve(files, "borehole", window, cfg)
+            events += evb
             if len(cb) < min_events:
                 row["note"] = f"joint: only {len(cb)} usable borehole event(s)"
                 rows.append(row)
@@ -220,6 +294,8 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                 rows.append(row)
                 continue
             sb, db = rb
+            mark_fdwra(evb, db)
+            row["n_kept_borehole"] = sb["n_kept"]
             f0b = sb["f0_Hz"] if np.isfinite(sb["f0_Hz"]) else sb["f_max_Hz"]
             extra = [(db["freqs"], db["hv"], db["sigma_ln"], f0b, replace(icfg, sensor_z=z_bh))]
             row["n_events_borehole"] = len(cb)
@@ -244,7 +320,23 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                   f"{inv['vs30_median']:.0f} ({inv['vs30_p16']:.0f}-{inv['vs30_p84']:.0f}) m/s")
     df = pd.DataFrame(rows)
     os.makedirs(out, exist_ok=True)
+    ev_df = pd.DataFrame(events)
+    summ = rejection_summary(ev_df)
+    if len(summ):                            # rejected records per reason, surface sensor (or the one inverted)
+        pos = "borehole" if sensor == "borehole" else "surface"
+        for k in [c for c in summ.columns if c not in ("records", "used")]:
+            cnt = summ[k].xs(pos, level="position") if pos in summ.index.get_level_values("position") else None
+            if cnt is not None:
+                df[f"rej_{k}"] = df["station"].map(cnt).fillna(0).astype(int)
     df.to_csv(os.path.join(out, "kiknet_vs30.csv"), index=False)
+    if len(ev_df):
+        ev_df.round(3).to_csv(os.path.join(out, "kiknet_events.csv"), index=False)
+        if verbose:
+            print("\nRecords per station and sensor (details per record in kiknet_events.csv):")
+            print(summ.to_string())
+            for k, v in REASONS.items():
+                if k in summ:
+                    print(f"  {k}: {v}")
     ok = df.dropna(subset=["vs30_median"]) if "vs30_median" in df else df.iloc[0:0]
     if verbose and len(ok):
         lr = np.log(ok["ratio"].astype(float))
