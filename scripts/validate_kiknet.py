@@ -691,8 +691,8 @@ def main():
     ap.add_argument("--tols", default="0.1,0.25,0.5,1.0",
                     help="further acceptance tolerances whose coverage is reported (calibration)")
     ap.add_argument("--vs30-sigma", type=float, default=0.0,
-                    help="Vs30 model error (ln units) added to the inversion range; 0.30 calibrated on 12 KiK-net "
-                         "sites (Nov 2026)")
+                    help="Vs30 model error (ln units) added to the inversion range; calibrated on 12 KiK-net sites "
+                         "(Nov 2026): 0.30 with --sensor joint --sbsr, 0.40 with --sensor surface")
     ap.add_argument("--sbsr", action="store_true",
                     help="also fit the surface/borehole spectral ratio (needs borehole_depth_m in stations.csv)")
     ap.add_argument("--increasing", action="store_true", help="accept only models with Vs increasing with depth")

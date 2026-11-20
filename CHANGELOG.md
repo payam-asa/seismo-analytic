@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Step 4b, surface-only benchmark (12 KiK-net sites, 3/4/5 layers): median ratio 1.04, RMS ln-error 0.43
+  (0.21 without SZOH42 and TCGH16, whose thin 50-80 m/s top layers surface H/V cannot resolve: 3.1x and 2.1x too
+  high); acceptance tolerance has no effect. Calibrated Vs30 model error 0.40 (10/12 inside 68 % and 90 %).
+  Frozen for step 5: joint `--sensor joint --sbsr --layers 3,4,5 --vs30-sigma 0.30`; surface-only
+  `--sensor surface --layers 3,4,5 --vs30-sigma 0.40`.
 - `select_kiknet_stations.py --exclude FILE|LIST`: leave out the stations used to tune the method, for the
   independent KiK-net test set (step 5).
 - Vs30 model error: `inversion.widen_vs30` multiplies the accepted Vs30 values by a lognormal error exp(N(0, s));

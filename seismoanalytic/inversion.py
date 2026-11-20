@@ -308,7 +308,9 @@ def vs30_summary(v: np.ndarray) -> dict:
 def widen_vs30(v, sigma: float, n: int = 20000, seed: int = 0) -> np.ndarray:
     """Vs30 samples of the inversion (v) times a lognormal model error exp(N(0, sigma)): the epistemic error of
     Vs30 from a 1-D inversion (non-1-D sites, layering, H/V theory), which the misfit of the curves cannot measure.
-    sigma is calibrated on sites with measured Vs30 (e.g. KiK-net PS logging: 0.30 in ln units, Nov 2026)."""
+    sigma is calibrated on sites with measured Vs30 (12 KiK-net sites with PS logging, Nov 2026: 0.30 in ln units
+    with surface + borehole H/V and surface/borehole ratio, 0.40 with surface H/V only; surface-only errors are
+    heavy-tailed: RMS 0.21 at 10 sites, but 2-3x too high at two very soft sites with 50-80 m/s top layers)."""
     rng = np.random.default_rng(seed)
     v = np.asarray(v, float)
     return rng.choice(v, n, replace=True) * np.exp(rng.normal(0.0, sigma, n)) if sigma > 0 else v
