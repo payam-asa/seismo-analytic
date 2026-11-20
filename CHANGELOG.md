@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Vs30 model error: `inversion.widen_vs30` multiplies the accepted Vs30 values by a lognormal error exp(N(0, s));
+  `validate_kiknet.py --vs30-sigma S` reports percentiles, NEHRP class and probabilities including it (inversion-only
+  values kept as `vs30_inv_*`). Calibration on the 12 KiK-net stations (step-4b run: 3/4/5 layers, SBSR, joint,
+  tol 0.1): mean ln-error -0.03 (no bias), RMS 0.31; acceptance tolerance alone reaches only 7/12 inside P5-P95
+  (tol 1.0); with s = 0.30: 8/12 inside the 68 % range and 10/12 inside the 90 % range (nominal 8 and 11).
+  Frozen setting for the independent test on new stations (step 5): `--sbsr --layers 3,4,5 --accept-tol 0.1
+  --vs30-sigma 0.30`.
 - Step 4 follow-up after the first real run (20 Nov): the 40 m/s top-layer floor biased Vs30 low at most
   KiK-net stations (thin soft surface layers the curves hardly resolve) -> `wide_bounds` back to >= 80 m/s and
   >= 2 m for the top layer (deeper total thickness and 4/5-layer options kept). The model-error term barely widened

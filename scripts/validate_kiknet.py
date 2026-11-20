@@ -57,7 +57,8 @@ sys.path.insert(0, REPO)
 from seismoanalytic.hvsr import (HVSRConfig, compare_curves, curve_stats, ehvsr_curves, site_stats,  # noqa: E402
                                  spectral_ratio)
 from seismoanalytic.inversion import (TABLE1_PORNSOPIN2024, InvConfig, _ko_operator, forward_hv,  # noqa: E402
-                                      forward_sbsr, group_for, nehrp, run_inversion, run_pooled, tf_vertical, vs30_of)
+                                      forward_sbsr, group_for, nehrp, run_inversion, run_pooled, tf_vertical, vs30_of,
+                                      vs30_summary, widen_vs30)
 from seismoanalytic.io import read_obspy_files  # noqa: E402
 from seismoanalytic.kiknet import (WIDE_BOUNDS, wide_bounds, profile_steps, read_ps_log, read_zhu_hvsr,  # noqa: E402
                                    vs30_from_profile, write_nied_ascii)
@@ -303,14 +304,16 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         n_random: int = 20000, min_events: int = 3, snr: float = 5.0, stations_csv: str | None = None,
         make_figures: bool = True, verbose: bool = True, zhu_dir: str | None = None, sbsr: bool = False,
         increasing: bool = False, layers=(3,), sigma_model: float = 0.0, accept_tol: float = 0.10,
-        tols=(0.1, 0.25, 0.5, 1.0)) -> pd.DataFrame:
+        tols=(0.1, 0.25, 0.5, 1.0), vs30_sigma: float = 0.0) -> pd.DataFrame:
     """sbsr: also fit the surface/borehole horizontal spectral ratio (needs borehole_depth_m in stations.csv).
     increasing: accept only models whose Vs increases with depth.
     layers: numbers of layers over the half-space; several (e.g. (3, 4, 5)) are inverted and pooled (run_pooled).
     sigma_model: ln-error of the 1-D forward model, added in quadrature to the data sigma (widens the accepted set
     where the site is not 1-D).
     accept_tol: models within (1 + accept_tol) x the best misfit are accepted (main result).
-    tols: further tolerances whose coverage is reported in the same run (calibration of accept_tol)."""
+    tols: further tolerances whose coverage is reported in the same run (calibration of accept_tol).
+    vs30_sigma: lognormal Vs30 model error added to the inversion range (widen_vs30); the main percentiles, NEHRP
+    class and probabilities then include it, and the inversion-only percentiles are kept as vs30_inv_*."""
     tols = tuple(float(t) for t in tols)
     layers = tuple(int(n) for n in layers)
     if limits != "wide" and layers != (3,):
@@ -407,6 +410,10 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
             row[f"width_tol{t:g}"] = float(np.log(bt["vs30_p95"] / bt["vs30_p05"]))
             row[f"p_logged_tol{t:g}"] = bt["nehrp_share"].get(nehrp(vs30_log), 0.0)
             row[f"median_tol{t:g}"] = bt["vs30_median"]
+        row.update(vs30_inv_p05=inv["vs30_p05"], vs30_inv_median=inv["vs30_median"], vs30_inv_p95=inv["vs30_p95"],
+                   vs30_sigma=vs30_sigma)
+        if vs30_sigma > 0:
+            inv = dict(inv, **vs30_summary(widen_vs30(inv["vs30"], vs30_sigma)))
         share = inv["nehrp_share"]
         row["nehrp_probs"] = " ".join(f"{c}:{share[c]:.2f}" for c in share)
         row["p_logged_class"] = share.get(nehrp(vs30_log), 0.0)
@@ -683,6 +690,9 @@ def main():
                     help="accept models within (1 + this) x the best misfit (default 0.10)")
     ap.add_argument("--tols", default="0.1,0.25,0.5,1.0",
                     help="further acceptance tolerances whose coverage is reported (calibration)")
+    ap.add_argument("--vs30-sigma", type=float, default=0.0,
+                    help="Vs30 model error (ln units) added to the inversion range; 0.30 calibrated on 12 KiK-net "
+                         "sites (Nov 2026)")
     ap.add_argument("--sbsr", action="store_true",
                     help="also fit the surface/borehole spectral ratio (needs borehole_depth_m in stations.csv)")
     ap.add_argument("--increasing", action="store_true", help="accept only models with Vs increasing with depth")
@@ -697,7 +707,8 @@ def main():
         run(tmp, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
             os.path.join(tmp, "stations.csv"), sbsr=args.sbsr, increasing=args.increasing,
             layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model,
-            accept_tol=args.accept_tol, tols=[float(x) for x in args.tols.split(",") if x])
+            accept_tol=args.accept_tol, tols=[float(x) for x in args.tols.split(",") if x],
+            vs30_sigma=args.vs30_sigma)
         return
     if not args.data:
         ap.error("--data is required (or --synthetic N)")
@@ -708,7 +719,8 @@ def main():
     run(args.data, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
         args.stations, zhu_dir=args.zhu, sbsr=args.sbsr, increasing=args.increasing,
         layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model,
-            accept_tol=args.accept_tol, tols=[float(x) for x in args.tols.split(",") if x])
+            accept_tol=args.accept_tol, tols=[float(x) for x in args.tols.split(",") if x],
+            vs30_sigma=args.vs30_sigma)
 
 
 if __name__ == "__main__":

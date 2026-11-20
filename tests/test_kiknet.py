@@ -319,3 +319,13 @@ def test_run_pooled_covers_truth():
     assert [r["n_lay"] for r in out["runs"]] == [3, 4, 5] and any(r["kept"] for r in out["runs"])
     assert out["vs30_p05"] <= truth <= out["vs30_p95"]
     assert abs(sum(out["nehrp_share"].values()) - 1) < 1e-9 and len(out["model_sets"]) >= 1
+
+
+def test_widen_vs30_lognormal():
+    from seismoanalytic.inversion import vs30_summary, widen_vs30
+    v = np.full(500, 300.0)
+    w = widen_vs30(v, 0.3, n=40000)
+    assert abs(np.std(np.log(w)) - 0.3) < 0.01 and abs(np.median(w) / 300 - 1) < 0.01
+    assert widen_vs30(v, 0.0) is not None and np.all(widen_vs30(v, 0.0) == v)
+    s = vs30_summary(w)
+    assert s["vs30_p05"] < 300 < s["vs30_p95"] and abs(sum(s["nehrp_share"].values()) - 1) < 1e-9

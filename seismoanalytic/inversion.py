@@ -305,6 +305,15 @@ def vs30_summary(v: np.ndarray) -> dict:
                                                        for c in classes})
 
 
+def widen_vs30(v, sigma: float, n: int = 20000, seed: int = 0) -> np.ndarray:
+    """Vs30 samples of the inversion (v) times a lognormal model error exp(N(0, sigma)): the epistemic error of
+    Vs30 from a 1-D inversion (non-1-D sites, layering, H/V theory), which the misfit of the curves cannot measure.
+    sigma is calibrated on sites with measured Vs30 (e.g. KiK-net PS logging: 0.30 in ln units, Nov 2026)."""
+    rng = np.random.default_rng(seed)
+    v = np.asarray(v, float)
+    return rng.choice(v, n, replace=True) * np.exp(rng.normal(0.0, sigma, n)) if sigma > 0 else v
+
+
 def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra: list | None = None,
                   tols: tuple = ()) -> dict:
     """Invert the curve inside [fit_fmin, fit_fmax] and summarise. Returns models (accepted, best first), misfits,
