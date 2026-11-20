@@ -329,3 +329,19 @@ def test_widen_vs30_lognormal():
     assert widen_vs30(v, 0.0) is not None and np.all(widen_vs30(v, 0.0) == v)
     s = vs30_summary(w)
     assert s["vs30_p05"] < 300 < s["vs30_p95"] and abs(sum(s["nehrp_share"].values()) - 1) < 1e-9
+
+
+def test_select_stations_cli_excludes_earlier_selection(tmp_path, monkeypatch):
+    """--exclude leaves out the stations used to tune the method (independent test set)."""
+    import subprocess
+    import sys as _sys
+    p = tmp_path / "db.xlsx"
+    _fake_site_database(p)
+    (tmp_path / "old.csv").write_text("station,ps_file,borehole_depth_m\nAAAH02,,100\n")
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts",
+                          "select_kiknet_stations.py")
+    r = subprocess.run([_sys.executable, script, "--db", str(p), "--out", str(tmp_path / "new"), "--per-class", "1",
+                        "--exclude", str(tmp_path / "old.csv")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    st = pd.read_csv(tmp_path / "new" / "stations.csv")
+    assert "AAAH02" not in set(st["station"]) and len(st) >= 1

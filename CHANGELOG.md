@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `select_kiknet_stations.py --exclude FILE|LIST`: leave out the stations used to tune the method, for the
+  independent KiK-net test set (step 5).
 - Vs30 model error: `inversion.widen_vs30` multiplies the accepted Vs30 values by a lognormal error exp(N(0, s));
   `validate_kiknet.py --vs30-sigma S` reports percentiles, NEHRP class and probabilities including it (inversion-only
   values kept as `vs30_inv_*`). Calibration on the 12 KiK-net stations (step-4b run: 3/4/5 layers, SBSR, joint,
