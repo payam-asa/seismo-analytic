@@ -285,3 +285,37 @@ def test_run_with_sbsr(tmp_path):
     assert bool(df.loc[0, "sbsr"]) and df.loc[0, "n_events_sbsr"] == 3
     assert abs(np.log(df.loc[0, "ratio"])) < 0.25
     assert (tmp_path / "out" / "kiknet_sbsr.png").exists()
+
+
+def test_layer_count_from_bounds_and_model_error():
+    from seismoanalytic.inversion import InvConfig, _observation, unpack
+    from seismoanalytic.kiknet import wide_bounds
+    for n in (3, 4, 5):
+        c = InvConfig(bounds=wide_bounds(n))
+        m = unpack(np.full((2, c.n_par), 0.5), c)
+        assert c.n_lay == n and m["h"].shape == (2, n) and m["vs"].shape == (2, n + 1) and len(c.damp) == n + 1
+    assert wide_bounds(3)["vs"][0][0] == 40          # very soft top layer allowed (e.g. SZOH42, 50 m/s)
+    f = np.array([1.0, 2.0])
+    w0 = _observation(f, [2.0, 3.0], [0.1, 0.3], 1.5, InvConfig())[2]
+    w1 = _observation(f, [2.0, 3.0], [0.1, 0.3], 1.5, InvConfig(sigma_model=0.4))[2]
+    assert np.allclose(w1, 1 / np.sqrt(np.array([0.1, 0.3]) ** 2 + 0.4 ** 2)) and (w1 < w0).all()
+
+
+def test_run_pooled_covers_truth():
+    """3/4/5-layer pooling with a model-error term (surface + borehole H/V, as at KiK-net): the true Vs30 of a
+    synthetic 3-layer site falls inside the pooled P5-P95, and every parametrisation is summarised."""
+    from seismoanalytic.inversion import InvConfig, forward_hv, run_pooled, vs30_of
+    from seismoanalytic.kiknet import wide_bounds
+    m = dict(h=np.array([[8.0, 20.0, 60.0]]), vs=np.array([[150.0, 300.0, 700.0, 2000.0]]),
+             rho=np.array([[1800.0, 1900.0, 2100.0, 2400.0]]), nu=np.full((1, 4), 0.35))
+    m["vp"] = m["vs"] * np.sqrt((2 - 2 * 0.35) / (1 - 2 * 0.35))
+    f = np.geomspace(0.3, 20, 120)
+    hv = forward_hv(m, f, InvConfig())[0]
+    truth = float(vs30_of(m["h"], m["vs"])[0])
+    cfgs = [InvConfig(bounds=wide_bounds(n), n_random=3000, n_iter=6, sigma_model=0.2) for n in (3, 4, 5)]
+    hv_b = forward_hv(m, f, InvConfig(sensor_z=100.0))[0]     # borehole H/V fixes the velocity scale
+    extra = [(f, hv_b, np.full_like(f, 0.1), float(f[np.argmax(hv)]), InvConfig(sensor_z=100.0))]
+    out = run_pooled(f, hv, np.full_like(f, 0.1), float(f[np.argmax(hv)]), cfgs, extra=extra, parallel=False)
+    assert [r["n_lay"] for r in out["runs"]] == [3, 4, 5] and any(r["kept"] for r in out["runs"])
+    assert out["vs30_p05"] <= truth <= out["vs30_p95"]
+    assert abs(sum(out["nehrp_share"].values()) - 1) < 1e-9 and len(out["model_sets"]) >= 1

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Inversion, step 4 of the KiK-net plan (honest uncertainty):
+  - the number of layers follows the bounds (`InvConfig.n_lay = len(bounds["h"])`), no longer fixed at 3;
+  - `InvConfig.sigma_model`: ln-error of the 1-D forward model added in quadrature to the data sigma;
+  - `inversion.run_pooled`: inverts several parametrisations (e.g. 3, 4, 5 layers), keeps those whose best misfit
+    is within 25 % of the best, and pools their accepted models with equal weight (Vs30 percentiles, NEHRP class
+    shares, `model_sets`, per-parametrisation `runs`); parametrisations run in parallel processes;
+  - `kiknet.wide_bounds(n)` for 3, 4, 5 layers: top layer down to 40 m/s, total thickness 330-420 m (deep KiK-net
+    boreholes); `WIDE_BOUNDS = wide_bounds(3)`.
+  - `validate_kiknet.py --layers 3,4,5 --sigma-model 0.2`; new columns `nehrp_probs`, `p_logged_class`,
+    `layers_kept`, `best_n_lay`; summary adds the mean probability of the logged class and the P5-P95 width.
+  - Synthetic (4 stations, joint + SBSR): RMS ln-error 0.087 -> 0.049, truth inside P5-P95 0/4 -> 4/4.
 - **Fix: P/S times of K-NET/KiK-net records.** NIED file headers give the origin time to the whole minute, so
   iasp91 arrival times computed from it were off by up to about ±30 s (P predicted 0.4–27 s into records whose
   P is at about 15 s). Events were rejected for "short pre-P noise" or "low SNR" (the noise window held the

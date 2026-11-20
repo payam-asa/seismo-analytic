@@ -17,11 +17,26 @@ import pandas as pd
 
 from .inversion import nehrp
 
-# Search limits for Japanese KiK-net sites, independent of the Thai Table 1 (Pornsopin et al. 2024): typically a
-# few to tens of metres of soil over weathered rock and rock. Three layers over a half-space, as in inversion.py.
-WIDE_BOUNDS = {"h": [(2, 20), (5, 50), (10, 150)],
-               "vs": [(80, 600), (150, 1200), (250, 2500), (500, 3500)],
-               "rho": [(1500, 2100), (1600, 2300), (1800, 2600), (2000, 2800)]}
+# Search limits for Japanese KiK-net sites, independent of the Thai Table 1 (Pornsopin et al. 2024): a few to tens of
+# metres of soil (top layer down to 40 m/s: peat and very soft clay occur) over weathered rock and rock, with enough
+# total thickness (330-420 m) for the deepest KiK-net boreholes (~400 m) seen by the surface/borehole ratio.
+# 3, 4 or 5 layers over a half-space; run_pooled() combines them. Density hardly affects H/V.
+_WIDE = {3: dict(h=[(1, 20), (3, 60), (10, 250)],
+                 vs=[(40, 600), (80, 1200), (150, 2500), (400, 3500)]),
+         4: dict(h=[(1, 15), (2, 30), (5, 80), (10, 250)],
+                 vs=[(40, 500), (60, 900), (120, 1800), (200, 2800), (400, 3500)]),
+         5: dict(h=[(1, 10), (2, 20), (3, 40), (5, 100), (10, 250)],
+                 vs=[(40, 400), (50, 700), (100, 1200), (150, 2000), (250, 3000), (400, 3500)])}
+
+
+def wide_bounds(n_layers: int = 3) -> dict:
+    """Wide search limits for KiK-net sites with n_layers (3, 4 or 5) over a half-space."""
+    w = _WIDE[n_layers]
+    rho = [(1400, 2200)] * 2 + [(1600, 2600)] * (n_layers - 2) + [(2000, 2800)]
+    return {"h": list(w["h"]), "vs": list(w["vs"]), "rho": rho}
+
+
+WIDE_BOUNDS = wide_bounds(3)
 
 _TOP = re.compile(r"top|from|upper|depth_?1|z_?top", re.I)
 _BOT = re.compile(r"bot|to\b|lower|depth_?2|z_?bot", re.I)

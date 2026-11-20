@@ -6,14 +6,18 @@ functions of vertically incident S and P waves (Thomson-Haskell, with damping) a
 Vp and Vs. This is the theory of EARTHQUAKE H/V (S-wave windows). Ambient-noise H/V also contains surface waves, so
 for an MHVSR curve only f0 (not the amplitude) is reliably fitted.
 
-Parameter space: 3 layers over a half-space; thickness, Vs and density ranges per f0 group from Table 1 of
+Parameter space: N layers over a half-space (N = len(bounds["h"]), 3 by default); thickness, Vs and density ranges
+per f0 group from Table 1 of
 Pornsopin et al. (2024, Prog. Appl. Sci. Technol. 14(1), 42-53; central plain of Thailand); Vp from Vs and a
 Poisson ratio sampled per layer. Search: uniform random models, then a neighbourhood refinement whose parents are
 drawn from all acceptable models, so the search spreads over the region of equally good models. Every model with
 misfit <= max(accept_misfit, (1 + accept_tol) * best) is accepted; their Vs30 distribution is the Vs30 range.
 
-Misfit: weighted RMS over frequency of (ln HV_obs - ln HV_mod) / sigma_ln (floor sigma_floor); the peak band
-[f0/2, 2 f0] counts peak_weight times. HVSR inversion is non-unique: report the range, not the best Vs30 alone.
+Misfit: weighted RMS over frequency of (ln HV_obs - ln HV_mod) / sigma, sigma = sqrt(sigma_ln^2 + sigma_model^2)
+(sigma_ln floored at sigma_floor; sigma_model = error of the 1-D forward model itself, e.g. at non-1-D sites); the
+peak band [f0/2, 2 f0] counts peak_weight times. HVSR inversion is non-unique: report the range, not the best Vs30
+alone. run_pooled() repeats the inversion for several parametrisations (e.g. 3, 4 and 5 layers) and pools the
+accepted models of those that fit about as well as the best, so the range also covers the choice of layering.
 """
 from __future__ import annotations
 
@@ -23,8 +27,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-N_LAY = 3                                   # layers above the half-space
-N_PAR = N_LAY + 3 * (N_LAY + 1)             # h(3) + vs(4) + rho(4) + nu(4) = 15
+N_LAY = 3                                   # default number of layers above the half-space
+N_PAR = N_LAY + 3 * (N_LAY + 1)             # h(3) + vs(4) + rho(4) + nu(4) = 15 for the default
 
 # Table 1 of Pornsopin et al. (2024): per f0 group, 3 layers (thickness m) and 3 layers + half-space (Vs m/s,
 # density kg/m3). Vp is not taken from the table: it follows from Vs and the Poisson ratio range 0.2-0.45.
@@ -66,6 +70,7 @@ class InvConfig:
     fit_fmin: float = 0.2
     fit_fmax: float = 20.0
     sigma_floor: float = 0.10
+    sigma_model: float = 0.0       # ln-error of the 1-D forward model, added in quadrature to the data sigma
     peak_weight: float = 4.0
     n_random: int = 20000
     n_iter: int = 15
@@ -89,24 +94,34 @@ class InvConfig:
     seed: int = 0
 
     @property
+    def n_lay(self) -> int:
+        """Layers above the half-space, from the bounds."""
+        return len(self.bounds["h"])
+
+    @property
+    def n_par(self) -> int:
+        return self.n_lay + 3 * (self.n_lay + 1)
+
+    @property
     def damp(self) -> np.ndarray:
-        return np.array([self.damp_soil] * N_LAY + [self.damp_hs])
+        return np.array([self.damp_soil] * self.n_lay + [self.damp_hs])
 
 
 def _limits(cfg: InvConfig):
     b = cfg.bounds
     lo = np.array([r[0] for r in b["h"]] + [r[0] for r in b["vs"]] + [r[0] for r in b["rho"]]
-                  + [cfg.nu_range[0]] * (N_LAY + 1), float)
+                  + [cfg.nu_range[0]] * (cfg.n_lay + 1), float)
     hi = np.array([r[1] for r in b["h"]] + [r[1] for r in b["vs"]] + [r[1] for r in b["rho"]]
-                  + [cfg.nu_range[1]] * (N_LAY + 1), float)
+                  + [cfg.nu_range[1]] * (cfg.n_lay + 1), float)
     return lo, hi
 
 
 def unpack(U: np.ndarray, cfg: InvConfig) -> dict:
-    """Map unit-cube samples U (M, 15) to layered models inside cfg.bounds."""
+    """Map unit-cube samples U (M, cfg.n_par) to layered models inside cfg.bounds."""
     lo, hi = _limits(cfg)
     P = lo + np.atleast_2d(U) * (hi - lo)
-    h, vs, rho, nu = np.split(P, np.cumsum([N_LAY, N_LAY + 1, N_LAY + 1]), axis=1)
+    n = cfg.n_lay
+    h, vs, rho, nu = np.split(P, np.cumsum([n, n + 1, n + 1]), axis=1)
     vp = vs * np.sqrt((2 - 2 * nu) / (1 - 2 * nu))
     return dict(h=h, vs=vs, vp=vp, rho=rho, nu=nu)
 
@@ -225,7 +240,8 @@ def accepted_set(mis: np.ndarray, cfg: InvConfig) -> np.ndarray:
 
 def _observation(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig) -> tuple:
     f, hv_obs = np.asarray(f, float), np.asarray(hv_obs, float)
-    w = 1.0 / np.maximum(np.nan_to_num(np.asarray(sigma_ln, float), nan=cfg.sigma_floor), cfg.sigma_floor)
+    sd = np.maximum(np.nan_to_num(np.asarray(sigma_ln, float), nan=cfg.sigma_floor), cfg.sigma_floor)
+    w = 1.0 / np.sqrt(sd ** 2 + cfg.sigma_model ** 2)
     wt = np.where((f >= f0 / 2) & (f <= 2 * f0), cfg.peak_weight, 1.0)
     return f, np.log(hv_obs), w, wt
 
@@ -259,7 +275,7 @@ def invert(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra:
         fun = lambda U_: evaluate(U_, *obs[0], cfg)  # noqa: E731
     else:
         fun = lambda U_: _joint_misfit(U_, obs, cfgs)  # noqa: E731
-    U = rng.random((cfg.n_random, N_PAR))
+    U = rng.random((cfg.n_random, cfg.n_par))
     allU, allM = [U], [fun(U)]
     for it, step in enumerate(np.geomspace(cfg.step0, cfg.step1, cfg.n_iter)):
         if progress:
@@ -270,7 +286,7 @@ def invert(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra:
             par = Ucat[np.argsort(Mcat)[:cfg.n_parents]]
         else:                                              # many: spread over the whole acceptable region
             par = Ucat[rng.choice(ok, cfg.n_parents, replace=False)]
-        kids = np.repeat(par, cfg.n_child, axis=0) + rng.normal(0, step, (len(par) * cfg.n_child, N_PAR))
+        kids = np.repeat(par, cfg.n_child, axis=0) + rng.normal(0, step, (len(par) * cfg.n_child, cfg.n_par))
         kids = np.clip(1 - np.abs(1 - np.abs(kids)), 0, 1)   # reflect back into [0, 1]
         allU.append(kids)
         allM.append(fun(kids))
@@ -308,6 +324,54 @@ def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None, ext
                 vs30_min=float(v_acc.min()), vs30_max=float(v_acc.max()), nehrp_median=nehrp(p[2]),
                 nehrp_share=share, f0_best_model_Hz=f0_mod, f_fit=f[sel],
                 cloud_vs30=vs30[rnd], cloud_misfit=mis[rnd])
+
+
+def run_pooled(f, hv, sigma_ln, f0: float, cfgs: list, progress=None, extra: list | None = None,
+               pool_tol: float = 0.25, n_draw: int = 4000, seed: int = 0, parallel: bool = True) -> dict:
+    """run_inversion for several parametrisations (cfgs, e.g. 3, 4 and 5 layers: different bounds) and pool them.
+    A parametrisation is kept when its best misfit is within (1 + pool_tol) of the best of all; the accepted models
+    of the kept ones are pooled with EQUAL weight (n_draw Vs30 values drawn from each), so the Vs30 range also
+    covers the choice of layering. extra curves are fitted jointly as in invert(); their own sensor depth, kind and
+    smoothing are kept and the layering of each parametrisation is applied to them.
+    Returns the run_inversion keys of the best parametrisation, with the Vs30 percentiles, NEHRP classes and shares
+    replaced by the pooled ones, plus model_sets [(models, weight)] and runs (one summary per parametrisation).
+    parallel: run the parametrisations in separate processes (they are independent); falls back to one by one."""
+    from dataclasses import replace as _replace
+    jobs = [(c, [(fx, hx, sx, f0x, _replace(c, sensor_z=cx.sensor_z, kind=cx.kind, ko_b=cx.ko_b,
+                                            fit_fmin=cx.fit_fmin, fit_fmax=cx.fit_fmax))
+                 for fx, hx, sx, f0x, cx in extra or []]) for c in cfgs]
+    runs = None
+    if parallel and len(cfgs) > 1 and progress is None:
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(max_workers=len(cfgs)) as ex_:
+                futs = [ex_.submit(run_inversion, f, hv, sigma_ln, f0, c, None, ex) for c, ex in jobs]
+                runs = [fu.result() for fu in futs]
+        except Exception:  # noqa: BLE001  (no process support, e.g. some notebooks / restricted hosts)
+            runs = None
+    if runs is None:
+        runs = []
+        for k, (c, ex) in enumerate(jobs):
+            sub = (lambda x, k=k: progress((k + x) / len(cfgs))) if progress else None
+            runs.append(run_inversion(f, hv, sigma_ln, f0, c, sub, ex))
+    best_mis = min(r["misfit_best"] for r in runs)
+    keep = [r["misfit_best"] <= best_mis * (1 + pool_tol) for r in runs]
+    rng = np.random.default_rng(seed)
+    pooled = np.concatenate([rng.choice(r["vs30"], n_draw, replace=True) for r, k in zip(runs, keep) if k])
+    ib = int(np.argmin([r["misfit_best"] for r in runs]))
+    out = dict(runs[ib])
+    p = np.percentile(pooled, [5, 16, 50, 84, 95])
+    classes = sorted({nehrp(v) for v in pooled}, key="EDCBA".index)
+    out.update(vs30=pooled, vs30_p05=p[0], vs30_p16=p[1], vs30_median=p[2], vs30_p84=p[3], vs30_p95=p[4],
+               vs30_min=float(pooled.min()), vs30_max=float(pooled.max()), nehrp_median=nehrp(p[2]),
+               nehrp_share={c: float(np.mean([nehrp(v) == c for v in pooled])) for c in classes},
+               n_accepted=int(sum(r["n_accepted"] for r, k in zip(runs, keep) if k)),
+               model_sets=[(r["models"], 1.0 / sum(keep)) for r, k in zip(runs, keep) if k],
+               runs=[dict(n_lay=c.n_lay, misfit_best=r["misfit_best"], vs30_median=r["vs30_median"],
+                          vs30_p05=r["vs30_p05"], vs30_p95=r["vs30_p95"], n_accepted=r["n_accepted"], kept=k)
+                     for c, r, k in zip(cfgs, runs, keep)],
+               best_n_lay=cfgs[ib].n_lay)
+    return out
 
 
 def envelope(bounds: dict, key: str, nu_range=(0.2, 0.45), zmax: float = 200.0, dz: float = 0.5):

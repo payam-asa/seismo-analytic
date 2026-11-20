@@ -57,9 +57,9 @@ sys.path.insert(0, REPO)
 from seismoanalytic.hvsr import (HVSRConfig, compare_curves, curve_stats, ehvsr_curves, site_stats,  # noqa: E402
                                  spectral_ratio)
 from seismoanalytic.inversion import (TABLE1_PORNSOPIN2024, InvConfig, _ko_operator, forward_hv,  # noqa: E402
-                                      forward_sbsr, group_for, nehrp, run_inversion, tf_vertical, vs30_of)
+                                      forward_sbsr, group_for, nehrp, run_inversion, run_pooled, tf_vertical, vs30_of)
 from seismoanalytic.io import read_obspy_files  # noqa: E402
-from seismoanalytic.kiknet import (WIDE_BOUNDS, profile_steps, read_ps_log, read_zhu_hvsr,  # noqa: E402
+from seismoanalytic.kiknet import (WIDE_BOUNDS, wide_bounds, profile_steps, read_ps_log, read_zhu_hvsr,  # noqa: E402
                                    vs30_from_profile, write_nied_ascii)
 from seismoanalytic.picking import origin_is_rounded, record_arrivals, theoretical_ps  # noqa: E402,F401
 
@@ -280,26 +280,37 @@ def log_hv(prof: pd.DataFrame, f: np.ndarray, ko_b: float, z: float = 0.0, damp=
     return (np.sqrt(vp[-1] / vs[-1]) * ts / tp)[0] @ W.T
 
 
-def vs_percentiles(models: dict, zmax: float, n_max: int = 2000, seed: int = 0):
-    """P16, P50, P84 of Vs(z) over the accepted models."""
+def vs_percentiles(model_sets, zmax: float, n_max: int = 2000, seed: int = 0):
+    """P16, P50, P84 of Vs(z) over the accepted models: a models dict or a list of (models, weight) (pooled
+    parametrisations with different numbers of layers; each set contributes in proportion to its weight)."""
+    if isinstance(model_sets, dict):
+        model_sets = [(model_sets, 1.0)]
     z = np.linspace(0, zmax, 241)
-    h, vs = models["h"], models["vs"]
-    if len(h) > n_max:
-        k = np.random.default_rng(seed).choice(len(h), n_max, replace=False)
+    rng = np.random.default_rng(seed)
+    vals = []
+    for models, wgt in model_sets:
+        h, vs = models["h"], models["vs"]
+        k = rng.choice(len(h), max(1, int(round(n_max * wgt))), replace=len(h) < n_max * wgt)
         h, vs = h[k], vs[k]
-    tops = np.concatenate([np.zeros((len(h), 1)), np.cumsum(h, axis=1)], axis=1)
-    idx = (z[None, :, None] >= tops[:, None, :]).sum(axis=2) - 1
-    v = np.take_along_axis(vs, idx, axis=1)
-    return z, np.percentile(v, [16, 50, 84], axis=0)
+        tops = np.concatenate([np.zeros((len(h), 1)), np.cumsum(h, axis=1)], axis=1)
+        idx = (z[None, :, None] >= tops[:, None, :]).sum(axis=2) - 1
+        vals.append(np.take_along_axis(vs, idx, axis=1))
+    return z, np.percentile(np.concatenate(vals), [16, 50, 84], axis=0)
 
 
 # ---------------------------------------------------------------- the validation
 def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", limits: str = "wide",
         n_random: int = 20000, min_events: int = 3, snr: float = 5.0, stations_csv: str | None = None,
         make_figures: bool = True, verbose: bool = True, zhu_dir: str | None = None, sbsr: bool = False,
-        increasing: bool = False) -> pd.DataFrame:
+        increasing: bool = False, layers=(3,), sigma_model: float = 0.0) -> pd.DataFrame:
     """sbsr: also fit the surface/borehole horizontal spectral ratio (needs borehole_depth_m in stations.csv).
-    increasing: accept only models whose Vs increases with depth."""
+    increasing: accept only models whose Vs increases with depth.
+    layers: numbers of layers over the half-space; several (e.g. (3, 4, 5)) are inverted and pooled (run_pooled).
+    sigma_model: ln-error of the 1-D forward model, added in quadrature to the data sigma (widens the accepted set
+    where the site is not 1-D)."""
+    layers = tuple(int(n) for n in layers)
+    if limits != "wide" and layers != (3,):
+        raise SystemExit("--layers other than 3 needs --limits wide (Table 1 of Pornsopin et al. has 3 layers)")
     if inside_repo(data):
         raise SystemExit(f"{data} is inside the repository. Keep NIED data outside it (no redistribution).")
     table = pd.read_csv(stations_csv) if stations_csv else None
@@ -340,9 +351,9 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         mark_fdwra(ev, d)
         row["n_kept"] = s["n_kept"]
         f0 = s["f0_Hz"] if np.isfinite(s["f0_Hz"]) else s["f_max_Hz"]
-        bounds = WIDE_BOUNDS if limits == "wide" else TABLE1_PORNSOPIN2024[group_for(f0)]
+        bounds = wide_bounds(layers[0]) if limits == "wide" else TABLE1_PORNSOPIN2024[group_for(f0)]
         icfg = InvConfig(bounds=bounds, sensor_z=z_sensor, n_random=n_random, ko_b=cfg.ko_b,
-                         force_increasing_vs=increasing)
+                         force_increasing_vs=increasing, sigma_model=sigma_model)
         fg = d["freqs"]
         band = (fg >= 0.2) & (fg <= 20) & np.isfinite(d["hv"])
         th = log_hv(log, fg, cfg.ko_b, z_sensor)
@@ -379,10 +390,21 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                     extra = (extra or []) + [(fg, hv_r, sd_r, f0, replace(icfg, sensor_z=z_bh, kind="sbsr"))]
             if ratio is None:
                 row["note"] = f"surface/borehole ratio: only {len(cr)} usable event(s); inverted without it"
-        inv = run_inversion(d["freqs"], d["hv"], d["sigma_ln"], f0, icfg, extra=extra)
+        if len(layers) > 1:
+            inv = run_pooled(d["freqs"], d["hv"], d["sigma_ln"], f0,
+                             [replace(icfg, bounds=wide_bounds(n)) for n in layers], extra=extra)
+            row["layers_kept"] = " ".join(str(r["n_lay"]) for r in inv["runs"] if r["kept"])
+            row["best_n_lay"] = inv["best_n_lay"]
+        else:
+            inv = run_inversion(d["freqs"], d["hv"], d["sigma_ln"], f0, icfg, extra=extra)
+        share = inv["nehrp_share"]
+        row["nehrp_probs"] = " ".join(f"{c}:{share[c]:.2f}" for c in share)
+        row["p_logged_class"] = share.get(nehrp(vs30_log), 0.0)
         if ratio is not None:
             best = {k: v[[0]] for k, v in inv["models"].items()}
-            ratio["best"] = forward_sbsr(best, fg, replace(icfg, sensor_z=z_bh, kind="sbsr"))[0]
+            bcfg = replace(icfg, bounds=wide_bounds(inv.get("best_n_lay", layers[0])) if limits == "wide"
+                           else icfg.bounds)
+            ratio["best"] = forward_sbsr(best, fg, replace(bcfg, sensor_z=z_bh, kind="sbsr"))[0]
             ratio["z_bh"] = z_bh
         row.update(f0_Hz=f0, f0_log_model_Hz=f0_log, f0_diff_pct=100 * (f0 / f0_log - 1), A0=s["A0"], vs30_median=inv["vs30_median"], vs30_p05=inv["vs30_p05"],
                    vs30_p16=inv["vs30_p16"], vs30_p84=inv["vs30_p84"], vs30_p95=inv["vs30_p95"],
@@ -391,7 +413,8 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                    in_p16_p84=inv["vs30_p16"] <= vs30_log <= inv["vs30_p84"],
                    in_p05_p95=inv["vs30_p05"] <= vs30_log <= inv["vs30_p95"],
                    nehrp_agree=inv["nehrp_median"] == nehrp(vs30_log), limits=limits, sensor=sensor, window=window,
-                   sbsr=ratio is not None, increasing=increasing)
+                   sbsr=ratio is not None, increasing=increasing, layers=" ".join(map(str, layers)),
+                   sigma_model=sigma_model)
         zhu = find_zhu_curve(zhu_dir, sta)
         if zhu is not None and sensor != "borehole":
             cz = compare_curves(fg, d["hv"], zhu, 0.2, 20.0)
@@ -436,6 +459,9 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
               f"RMS ln-error {np.sqrt(np.mean(lr ** 2)):.3f}, logged Vs30 inside P16-P84 at "
               f"{int(ok['in_p16_p84'].sum())}, inside P5-P95 at {int(ok['in_p05_p95'].sum())}; same NEHRP class "
               f"at {int(ok['nehrp_agree'].sum())} of {len(ok)}.")
+        print(f"Mean probability given to the logged NEHRP class: {ok['p_logged_class'].astype(float).mean():.2f} "
+              f"(1 = always right and certain); median P5-P95 width "
+              f"{np.median(np.log(ok['vs30_p95'].astype(float) / ok['vs30_p05'].astype(float))):.2f} in ln units.")
     if make_figures and len(ok):
         figures(ok, prof, out)
     return df
@@ -476,7 +502,7 @@ def figures(ok: pd.DataFrame, prof: list, out: str):
     rws = int(np.ceil(n / cols))
     fig, axs = plt.subplots(rws, cols, figsize=(3.0 * cols, 3.6 * rws), squeeze=False)
     for ax, (sta, log, inv, d, row, _, _, _) in zip(axs.flat, prof):
-        z, (p16, p50, p84) = vs_percentiles(inv["models"], 60.0)
+        z, (p16, p50, p84) = vs_percentiles(inv.get("model_sets") or [(inv["models"], 1.0)], 60.0)
         ax.fill_betweenx(z, p16, p84, color="#f4c542", alpha=0.6, label="inverted P16–P84")
         ax.plot(p50, z, color="#b8860b", lw=1.2, label="inverted median")
         zl, vl = profile_steps(log, 60.0)
@@ -628,6 +654,10 @@ def main():
     ap.add_argument("--snr", type=float, default=5.0)
     ap.add_argument("--zhu", default=None, metavar="DIR",
                     help="folder with Zhu et al. (2020) HVSR_D_KiK_<station>.txt curves, for an independent f0 check")
+    ap.add_argument("--layers", default="3",
+                    help="layers over the half-space, e.g. 3,4,5 to invert and pool several (needs --limits wide)")
+    ap.add_argument("--sigma-model", type=float, default=0.0,
+                    help="ln-error of the 1-D forward model added to the data sigma, e.g. 0.2 (default 0)")
     ap.add_argument("--sbsr", action="store_true",
                     help="also fit the surface/borehole spectral ratio (needs borehole_depth_m in stations.csv)")
     ap.add_argument("--increasing", action="store_true", help="accept only models with Vs increasing with depth")
@@ -640,7 +670,8 @@ def main():
         out = args.out or os.path.join(tmp, "results")
         print(f"synthetic stations in {tmp}; results in {out}")
         run(tmp, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
-            os.path.join(tmp, "stations.csv"), sbsr=args.sbsr, increasing=args.increasing)
+            os.path.join(tmp, "stations.csv"), sbsr=args.sbsr, increasing=args.increasing,
+            layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model)
         return
     if not args.data:
         ap.error("--data is required (or --synthetic N)")
@@ -649,7 +680,8 @@ def main():
         print(f"Note: {out} is inside the repository. NIED's data policy covers derived data; do not commit these "
               "results unless NIED has agreed (they are excluded by .gitignore).")
     run(args.data, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
-        args.stations, zhu_dir=args.zhu, sbsr=args.sbsr, increasing=args.increasing)
+        args.stations, zhu_dir=args.zhu, sbsr=args.sbsr, increasing=args.increasing,
+        layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model)
 
 
 if __name__ == "__main__":
