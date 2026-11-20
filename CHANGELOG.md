@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Step 4 follow-up after the first real run (20 Nov): the 40 m/s top-layer floor biased Vs30 low at most
+  KiK-net stations (thin soft surface layers the curves hardly resolve) -> `wide_bounds` back to >= 80 m/s and
+  >= 2 m for the top layer (deeper total thickness and 4/5-layer options kept). The model-error term barely widened
+  the ranges because acceptance is relative to the best misfit, so the tolerance is now calibrated instead:
+  `run_inversion(..., tols=...)` / `run_pooled(..., tols=...)` report the Vs30 range for several acceptance
+  tolerances from the same search (`by_tol`, `vs30_by_tol`, `inversion.vs30_summary`);
+  `validate_kiknet.py --accept-tol` and `--tols` print a coverage / width / class-probability table per tolerance.
 - Inversion, step 4 of the KiK-net plan (honest uncertainty):
   - the number of layers follows the bounds (`InvConfig.n_lay = len(bounds["h"])`), no longer fixed at 3;
   - `InvConfig.sigma_model`: ln-error of the 1-D forward model added in quadrature to the data sigma;

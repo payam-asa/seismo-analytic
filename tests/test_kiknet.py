@@ -294,7 +294,7 @@ def test_layer_count_from_bounds_and_model_error():
         c = InvConfig(bounds=wide_bounds(n))
         m = unpack(np.full((2, c.n_par), 0.5), c)
         assert c.n_lay == n and m["h"].shape == (2, n) and m["vs"].shape == (2, n + 1) and len(c.damp) == n + 1
-    assert wide_bounds(3)["vs"][0][0] == 40          # very soft top layer allowed (e.g. SZOH42, 50 m/s)
+    assert wide_bounds(3)["vs"][0][0] == 80 and sum(r[1] for r in wide_bounds(3)["h"]) >= 300
     f = np.array([1.0, 2.0])
     w0 = _observation(f, [2.0, 3.0], [0.1, 0.3], 1.5, InvConfig())[2]
     w1 = _observation(f, [2.0, 3.0], [0.1, 0.3], 1.5, InvConfig(sigma_model=0.4))[2]

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import copy
 from functools import lru_cache
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -295,9 +295,22 @@ def invert(f, hv_obs, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra:
     return np.concatenate(allU), np.concatenate(allM)
 
 
-def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra: list | None = None) -> dict:
+def vs30_summary(v: np.ndarray) -> dict:
+    """Percentiles, NEHRP class of the median and class shares of a set of Vs30 values."""
+    v = np.asarray(v, float)
+    p = np.percentile(v, [5, 16, 50, 84, 95])
+    classes = sorted({nehrp(x) for x in v}, key="EDCBA".index)
+    return dict(vs30_p05=p[0], vs30_p16=p[1], vs30_median=p[2], vs30_p84=p[3], vs30_p95=p[4],
+                nehrp_median=nehrp(p[2]), nehrp_share={c: float(np.mean([nehrp(x) == c for x in v]))
+                                                       for c in classes})
+
+
+def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None, extra: list | None = None,
+                  tols: tuple = ()) -> dict:
     """Invert the curve inside [fit_fmin, fit_fmax] and summarise. Returns models (accepted, best first), misfits,
-    Vs30 percentiles, NEHRP classes, best-model f0 and the fitted band. extra: curves fitted jointly, see invert()."""
+    Vs30 percentiles, NEHRP classes, best-model f0 and the fitted band. extra: curves fitted jointly, see invert().
+    tols: further acceptance tolerances to report (the acceptance is applied after the search, so this is free):
+    vs30_by_tol[tol] = accepted Vs30 values and by_tol[tol] = vs30_summary of them, for calibrating accept_tol."""
     f, hv, sigma_ln = (np.asarray(x, float) for x in (f, hv, sigma_ln))
     sel = np.isfinite(hv) & (hv > 0) & (f >= cfg.fit_fmin) & (f <= cfg.fit_fmax)
     ex = []
@@ -318,7 +331,8 @@ def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None, ext
     classes = sorted({nehrp(v) for v in v_acc}, key="EDCBA".index)
     share = {c: float(np.mean([nehrp(v) == c for v in v_acc])) for c in classes}
     rnd = np.random.default_rng(0).choice(len(mis), min(len(mis), 20000), replace=False)
-    return dict(models={k: v[acc] for k, v in models.items()}, misfit=mis[acc], vs30=v_acc,
+    by_v = {float(t): vs30[accepted_set(mis, replace(cfg, accept_tol=float(t)))] for t in tols}
+    return dict(vs30_by_tol=by_v, by_tol={t: vs30_summary(v) for t, v in by_v.items()},models={k: v[acc] for k, v in models.items()}, misfit=mis[acc], vs30=v_acc,
                 n_models=len(U), n_accepted=len(acc), misfit_best=float(mis[best]), vs30_best=float(vs30[best]),
                 vs30_p05=p[0], vs30_p16=p[1], vs30_median=p[2], vs30_p84=p[3], vs30_p95=p[4],
                 vs30_min=float(v_acc.min()), vs30_max=float(v_acc.max()), nehrp_median=nehrp(p[2]),
@@ -327,7 +341,8 @@ def run_inversion(f, hv, sigma_ln, f0: float, cfg: InvConfig, progress=None, ext
 
 
 def run_pooled(f, hv, sigma_ln, f0: float, cfgs: list, progress=None, extra: list | None = None,
-               pool_tol: float = 0.25, n_draw: int = 4000, seed: int = 0, parallel: bool = True) -> dict:
+               pool_tol: float = 0.25, n_draw: int = 4000, seed: int = 0, parallel: bool = True,
+               tols: tuple = ()) -> dict:
     """run_inversion for several parametrisations (cfgs, e.g. 3, 4 and 5 layers: different bounds) and pool them.
     A parametrisation is kept when its best misfit is within (1 + pool_tol) of the best of all; the accepted models
     of the kept ones are pooled with EQUAL weight (n_draw Vs30 values drawn from each), so the Vs30 range also
@@ -345,7 +360,7 @@ def run_pooled(f, hv, sigma_ln, f0: float, cfgs: list, progress=None, extra: lis
         try:
             from concurrent.futures import ProcessPoolExecutor
             with ProcessPoolExecutor(max_workers=len(cfgs)) as ex_:
-                futs = [ex_.submit(run_inversion, f, hv, sigma_ln, f0, c, None, ex) for c, ex in jobs]
+                futs = [ex_.submit(run_inversion, f, hv, sigma_ln, f0, c, None, ex, tols) for c, ex in jobs]
                 runs = [fu.result() for fu in futs]
         except Exception:  # noqa: BLE001  (no process support, e.g. some notebooks / restricted hosts)
             runs = None
@@ -353,13 +368,16 @@ def run_pooled(f, hv, sigma_ln, f0: float, cfgs: list, progress=None, extra: lis
         runs = []
         for k, (c, ex) in enumerate(jobs):
             sub = (lambda x, k=k: progress((k + x) / len(cfgs))) if progress else None
-            runs.append(run_inversion(f, hv, sigma_ln, f0, c, sub, ex))
+            runs.append(run_inversion(f, hv, sigma_ln, f0, c, sub, ex, tols))
     best_mis = min(r["misfit_best"] for r in runs)
     keep = [r["misfit_best"] <= best_mis * (1 + pool_tol) for r in runs]
     rng = np.random.default_rng(seed)
     pooled = np.concatenate([rng.choice(r["vs30"], n_draw, replace=True) for r, k in zip(runs, keep) if k])
     ib = int(np.argmin([r["misfit_best"] for r in runs]))
     out = dict(runs[ib])
+    pool_t = {t: np.concatenate([rng.choice(r["vs30_by_tol"][t], n_draw, replace=True)
+                                 for r, k in zip(runs, keep) if k]) for t in runs[ib]["vs30_by_tol"]}
+    out.update(vs30_by_tol=pool_t, by_tol={t: vs30_summary(v) for t, v in pool_t.items()})
     p = np.percentile(pooled, [5, 16, 50, 84, 95])
     classes = sorted({nehrp(v) for v in pooled}, key="EDCBA".index)
     out.update(vs30=pooled, vs30_p05=p[0], vs30_p16=p[1], vs30_median=p[2], vs30_p84=p[3], vs30_p95=p[4],

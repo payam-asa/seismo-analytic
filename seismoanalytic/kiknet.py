@@ -18,15 +18,17 @@ import pandas as pd
 from .inversion import nehrp
 
 # Search limits for Japanese KiK-net sites, independent of the Thai Table 1 (Pornsopin et al. 2024): a few to tens of
-# metres of soil (top layer down to 40 m/s: peat and very soft clay occur) over weathered rock and rock, with enough
-# total thickness (330-420 m) for the deepest KiK-net boreholes (~400 m) seen by the surface/borehole ratio.
-# 3, 4 or 5 layers over a half-space; run_pooled() combines them. Density hardly affects H/V.
-_WIDE = {3: dict(h=[(1, 20), (3, 60), (10, 250)],
-                 vs=[(40, 600), (80, 1200), (150, 2500), (400, 3500)]),
-         4: dict(h=[(1, 15), (2, 30), (5, 80), (10, 250)],
-                 vs=[(40, 500), (60, 900), (120, 1800), (200, 2800), (400, 3500)]),
-         5: dict(h=[(1, 10), (2, 20), (3, 40), (5, 100), (10, 250)],
-                 vs=[(40, 400), (50, 700), (100, 1200), (150, 2000), (250, 3000), (400, 3500)])}
+# metres of soil over weathered rock and rock, with enough total thickness (330-420 m) for the deepest KiK-net
+# boreholes (~400 m) seen by the surface/borehole ratio. 3, 4 or 5 layers over a half-space; run_pooled() combines
+# them. The top layer stays >= 80 m/s and >= 2 m: a 40 m/s floor let thin, poorly resolved soft surface layers pull
+# Vs30 down at most of the 12 validation stations (20 Nov 2026 run) without helping the one 50 m/s site (SZOH42).
+# Density hardly affects H/V.
+_WIDE = {3: dict(h=[(2, 20), (5, 60), (10, 250)],
+                 vs=[(80, 600), (150, 1200), (250, 2500), (500, 3500)]),
+         4: dict(h=[(2, 15), (3, 30), (5, 80), (10, 250)],
+                 vs=[(80, 500), (100, 900), (150, 1800), (250, 2800), (500, 3500)]),
+         5: dict(h=[(2, 10), (2, 20), (3, 40), (5, 100), (10, 250)],
+                 vs=[(80, 400), (80, 700), (120, 1200), (200, 2000), (300, 3000), (500, 3500)])}
 
 
 def wide_bounds(n_layers: int = 3) -> dict:

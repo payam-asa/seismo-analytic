@@ -302,12 +302,16 @@ def vs_percentiles(model_sets, zmax: float, n_max: int = 2000, seed: int = 0):
 def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", limits: str = "wide",
         n_random: int = 20000, min_events: int = 3, snr: float = 5.0, stations_csv: str | None = None,
         make_figures: bool = True, verbose: bool = True, zhu_dir: str | None = None, sbsr: bool = False,
-        increasing: bool = False, layers=(3,), sigma_model: float = 0.0) -> pd.DataFrame:
+        increasing: bool = False, layers=(3,), sigma_model: float = 0.0, accept_tol: float = 0.10,
+        tols=(0.1, 0.25, 0.5, 1.0)) -> pd.DataFrame:
     """sbsr: also fit the surface/borehole horizontal spectral ratio (needs borehole_depth_m in stations.csv).
     increasing: accept only models whose Vs increases with depth.
     layers: numbers of layers over the half-space; several (e.g. (3, 4, 5)) are inverted and pooled (run_pooled).
     sigma_model: ln-error of the 1-D forward model, added in quadrature to the data sigma (widens the accepted set
-    where the site is not 1-D)."""
+    where the site is not 1-D).
+    accept_tol: models within (1 + accept_tol) x the best misfit are accepted (main result).
+    tols: further tolerances whose coverage is reported in the same run (calibration of accept_tol)."""
+    tols = tuple(float(t) for t in tols)
     layers = tuple(int(n) for n in layers)
     if limits != "wide" and layers != (3,):
         raise SystemExit("--layers other than 3 needs --limits wide (Table 1 of Pornsopin et al. has 3 layers)")
@@ -353,7 +357,7 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         f0 = s["f0_Hz"] if np.isfinite(s["f0_Hz"]) else s["f_max_Hz"]
         bounds = wide_bounds(layers[0]) if limits == "wide" else TABLE1_PORNSOPIN2024[group_for(f0)]
         icfg = InvConfig(bounds=bounds, sensor_z=z_sensor, n_random=n_random, ko_b=cfg.ko_b,
-                         force_increasing_vs=increasing, sigma_model=sigma_model)
+                         force_increasing_vs=increasing, sigma_model=sigma_model, accept_tol=accept_tol)
         fg = d["freqs"]
         band = (fg >= 0.2) & (fg <= 20) & np.isfinite(d["hv"])
         th = log_hv(log, fg, cfg.ko_b, z_sensor)
@@ -392,11 +396,17 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                 row["note"] = f"surface/borehole ratio: only {len(cr)} usable event(s); inverted without it"
         if len(layers) > 1:
             inv = run_pooled(d["freqs"], d["hv"], d["sigma_ln"], f0,
-                             [replace(icfg, bounds=wide_bounds(n)) for n in layers], extra=extra)
+                             [replace(icfg, bounds=wide_bounds(n)) for n in layers], extra=extra, tols=tols)
             row["layers_kept"] = " ".join(str(r["n_lay"]) for r in inv["runs"] if r["kept"])
             row["best_n_lay"] = inv["best_n_lay"]
         else:
-            inv = run_inversion(d["freqs"], d["hv"], d["sigma_ln"], f0, icfg, extra=extra)
+            inv = run_inversion(d["freqs"], d["hv"], d["sigma_ln"], f0, icfg, extra=extra, tols=tols)
+        for t, bt in inv.get("by_tol", {}).items():
+            row[f"in_p05_p95_tol{t:g}"] = bt["vs30_p05"] <= vs30_log <= bt["vs30_p95"]
+            row[f"in_p16_p84_tol{t:g}"] = bt["vs30_p16"] <= vs30_log <= bt["vs30_p84"]
+            row[f"width_tol{t:g}"] = float(np.log(bt["vs30_p95"] / bt["vs30_p05"]))
+            row[f"p_logged_tol{t:g}"] = bt["nehrp_share"].get(nehrp(vs30_log), 0.0)
+            row[f"median_tol{t:g}"] = bt["vs30_median"]
         share = inv["nehrp_share"]
         row["nehrp_probs"] = " ".join(f"{c}:{share[c]:.2f}" for c in share)
         row["p_logged_class"] = share.get(nehrp(vs30_log), 0.0)
@@ -414,7 +424,7 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                    in_p05_p95=inv["vs30_p05"] <= vs30_log <= inv["vs30_p95"],
                    nehrp_agree=inv["nehrp_median"] == nehrp(vs30_log), limits=limits, sensor=sensor, window=window,
                    sbsr=ratio is not None, increasing=increasing, layers=" ".join(map(str, layers)),
-                   sigma_model=sigma_model)
+                   sigma_model=sigma_model, accept_tol=accept_tol)
         zhu = find_zhu_curve(zhu_dir, sta)
         if zhu is not None and sensor != "borehole":
             cz = compare_curves(fg, d["hv"], zhu, 0.2, 20.0)
@@ -462,6 +472,17 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
         print(f"Mean probability given to the logged NEHRP class: {ok['p_logged_class'].astype(float).mean():.2f} "
               f"(1 = always right and certain); median P5-P95 width "
               f"{np.median(np.log(ok['vs30_p95'].astype(float) / ok['vs30_p05'].astype(float))):.2f} in ln units.")
+        if tols:
+            print("\nCalibration of the acceptance tolerance (same search, different acceptance):")
+            print("  tol   inside P16-P84   inside P5-P95   median width (ln)   mean P(logged class)   RMS ln-err")
+            for t in tols:
+                c5, c16 = f"in_p05_p95_tol{t:g}", f"in_p16_p84_tol{t:g}"
+                if c5 not in ok:
+                    continue
+                lt = np.log(ok[f"median_tol{t:g}"].astype(float) / ok["vs30_log"].astype(float))
+                print(f"  {t:<5g} {int(ok[c16].sum()):>8} / {len(ok):<6} {int(ok[c5].sum()):>7} / {len(ok):<6} "
+                      f"{ok[f'width_tol{t:g}'].astype(float).median():>12.2f} "
+                      f"{ok[f'p_logged_tol{t:g}'].astype(float).mean():>20.2f} {np.sqrt(np.mean(lt ** 2)):>14.3f}")
     if make_figures and len(ok):
         figures(ok, prof, out)
     return df
@@ -658,6 +679,10 @@ def main():
                     help="layers over the half-space, e.g. 3,4,5 to invert and pool several (needs --limits wide)")
     ap.add_argument("--sigma-model", type=float, default=0.0,
                     help="ln-error of the 1-D forward model added to the data sigma, e.g. 0.2 (default 0)")
+    ap.add_argument("--accept-tol", type=float, default=0.10,
+                    help="accept models within (1 + this) x the best misfit (default 0.10)")
+    ap.add_argument("--tols", default="0.1,0.25,0.5,1.0",
+                    help="further acceptance tolerances whose coverage is reported (calibration)")
     ap.add_argument("--sbsr", action="store_true",
                     help="also fit the surface/borehole spectral ratio (needs borehole_depth_m in stations.csv)")
     ap.add_argument("--increasing", action="store_true", help="accept only models with Vs increasing with depth")
@@ -671,7 +696,8 @@ def main():
         print(f"synthetic stations in {tmp}; results in {out}")
         run(tmp, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
             os.path.join(tmp, "stations.csv"), sbsr=args.sbsr, increasing=args.increasing,
-            layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model)
+            layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model,
+            accept_tol=args.accept_tol, tols=[float(x) for x in args.tols.split(",") if x])
         return
     if not args.data:
         ap.error("--data is required (or --synthetic N)")
@@ -681,7 +707,8 @@ def main():
               "results unless NIED has agreed (they are excluded by .gitignore).")
     run(args.data, out, args.sensor, args.window, args.limits, args.n_random, args.min_events, args.snr,
         args.stations, zhu_dir=args.zhu, sbsr=args.sbsr, increasing=args.increasing,
-        layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model)
+        layers=[int(x) for x in args.layers.split(",")], sigma_model=args.sigma_model,
+            accept_tol=args.accept_tol, tols=[float(x) for x in args.tols.split(",") if x])
 
 
 if __name__ == "__main__":
