@@ -46,11 +46,14 @@ when available. NIED data and results stay outside the repository.
 
 Joint (surface + borehole H/V, surface/borehole ratio), Vs30 model error 0.30:
 
-    python scripts/validate_kiknet.py --data ~/kik_test --stations ~/kik_test/stations.csv --sensor joint \
+    python scripts/validate_kiknet.py --data ~/kik_test --stations ~/kik_test/stations_joint.csv --sensor joint \
         --zhu ~/kik_data/zhu_hvsr --sbsr --layers 3,4,5 --accept-tol 0.1 --vs30-sigma 0.30 \
         --out ~/kik_test/results_joint
 
-Surface only (as at stations without a borehole), Vs30 model error 0.40:
+`stations_joint.csv` = the stations with a borehole at most 600 m deep (the model reaches about 420 m; a much deeper
+borehole sensor sees structure the model cannot represent). Deeper ones are tested with the surface-only method only.
+
+Surface only (as at stations without a borehole), all stations, Vs30 model error 0.40:
 
     python scripts/validate_kiknet.py --data ~/kik_test --stations ~/kik_test/stations.csv --sensor surface \
         --zhu ~/kik_data/zhu_hvsr --layers 3,4,5 --accept-tol 0.1 --vs30-sigma 0.40 \
@@ -73,6 +76,17 @@ the Vs30 model error). The default of 20,000 is kept.
 
 ## Record
 
-- `--per-class` used: _(fill in before downloading)_
-- Stations selected: _(paste the list printed by the selection command)_
+- Selection run 20 Nov 2026, before any test record was downloaded.
+- Main selection: `--per-class 6` (command in section 1) -> 18 stations, 6 each of B, C, D; no class E station met
+  the rules.
+- Class E supplement (decided before downloading, because soft sites are the method's weak point and the target
+  conditions in Thailand): same command with `--min-recordings 20 --min-a0 2 --f0-range 0.5 12`, output
+  `~/kik_test_E`; ONLY its class E stations are added (IBRH07, SOYH02).
+- Test stations (20), NEHRP class from the logged Vs30, borehole depth:
+  - B: GNMH14 (200 m), TKYH13 (100), KNGH21 (210), YMTH03 (114), HDKH05 (100), AKTH05 (200)
+  - C: IWTH27 (100), IWTH04 (106), TCGH13 (140), IBRH18 (504), FKSH17 (100), IWTH21 (100)
+  - D: FKSH18 (100), FKSH14 (147), TCGH11 (200), KNGH10 (2000), IWTH08 (100), KSRH09 (100)
+  - E: IBRH07 (1200), SOYH02 (100)
+- Joint method: 18 stations (all except KNGH10 and IBRH07, boreholes > 600 m). Surface-only method: all 20.
 - Download dates: _(fill in)_
+- Stations with fewer than 15 records, or missing: _(fill in)_
