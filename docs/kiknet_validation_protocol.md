@@ -65,6 +65,12 @@ the 68 % (P16–P84) and 90 % (P5–P95) ranges (expected about 68 % and 90 % of
 probability given to the logged class, and the per-event rejection counts. Results are reported as they come out,
 including stations where the method fails.
 
+## Pre-test check (done before any test data was downloaded)
+
+Search size: three development stations (IBRH11, IBRH16, SZOH42), joint method, 3/4/5 layers, with 20,000 and 40,000
+random models per parametrisation: median Vs30 209 -> 213, 397 -> 401, 273 -> 274 m/s (changes 0.4-1.9 %, far below
+the Vs30 model error). The default of 20,000 is kept.
+
 ## Record
 
 - `--per-class` used: _(fill in before downloading)_
