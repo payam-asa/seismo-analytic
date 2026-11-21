@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- App: plots keep a white background (plotly_white, Streamlit chart theme off) so they stay readable when the
+  app or macOS is in dark mode.
 - App, tab 5 inversion: **validated method as the default** (3, 4 and 5 layers pooled, wide limits, Vs30 model
   error σ = 0.40, the setting tested on 20 KiK-net sites); custom limits (Thailand Table 1, wide 3/4/5-layer presets,
   own or MASW-constrained limits) as the second option, marked as not validated. Ranges shown as 68 % and 90 %
