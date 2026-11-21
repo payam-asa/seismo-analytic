@@ -69,3 +69,16 @@ def test_hvsr_tab_new_options_run():
     _run(at)
     assert any(m.label == "Vs30 median (m/s)" for m in at.metric)
     assert any("ambient-noise curve" in w.value for w in at.warning)
+    assert any("NEHRP class probabilities" in str(m.value) for m in at.markdown)
+    assert any("not validated" in w.value for w in at.warning)       # noise curve: Vs30 range not validated
+    # custom limits (one parametrisation, Table 1 preset), with the wide 4-layer preset too
+    at.radio(key="inv_method").set_value(at.radio(key="inv_method").options[1])
+    _run(at)
+    at.button(key="inv_run").click()
+    _run(at)
+    assert any("not been validated" in i.value for i in at.info)
+    at.selectbox(key="inv_group").set_value("wide, 4 layers")
+    _run(at)
+    at.button(key="inv_run").click()
+    _run(at)
+    assert any(m.label == "Vs30 median (m/s)" for m in at.metric)

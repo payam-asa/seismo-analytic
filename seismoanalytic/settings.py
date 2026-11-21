@@ -22,7 +22,7 @@ SETTINGS_KEYS = (
     "pick_src", "az_step", "az_view", "sp_kind", "sp_buf",
     "df_win", "df_ovl", "df_b", "df_trans", "df_at", "df_sta", "df_lta", "df_smin", "df_smax", "df_fmin", "df_fmax", "df_pmin", "df_pmax", "df_vs",
     "inv_group", "inv_z", "inv_nrand", "inv_fmin", "inv_fmax", "inv_pw", "inv_sf", "inv_ds", "inv_dh", "inv_acc",
-    "inv_inc", "inv_seed",
+    "inv_inc", "inv_seed", "inv_method", "inv_sigma",
 )
 TUPLE_KEYS = ("gm_asi",)            # range sliders: JSON lists back to tuples
 

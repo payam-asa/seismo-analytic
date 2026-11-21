@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- App, tab 5 inversion: **validated method as the default** (3, 4 and 5 layers pooled, wide limits, Vs30 model
+  error σ = 0.40, the setting tested on 20 KiK-net sites); custom limits (Thailand Table 1, wide 3/4/5-layer presets,
+  own or MASW-constrained limits) as the second option, marked as not validated. Ranges shown as 68 % and 90 %
+  with the model error, NEHRP class probabilities, the fit-only spread and the pooled layerings; downloads record
+  the method and σ. Accepted-model tables and plots work for any number of layers.
+- App: warnings from the KiK-net test: possibly soft site (68 % range reaching below 400 m/s: surface H/V
+  overestimated 3 of 4 soft sites), stiff site (class B about 25 % low), borehole curve alone and ambient-noise
+  curves not validated, custom limits not validated.
+- App, tab 4 earthquake mode: per-event report of every record and window (used, or rejected with the reason:
+  no P/S, short pre-P noise, short window, low SNR, FDWRA), with a CSV download.
 - KiK-net step 5 (pre-registered test, 20 new stations, run once each on efb6475): surface-only median ratio 0.928,
   RMS ln-error 0.364, 17/20 inside P16-P84, 19/20 inside P5-P95, NEHRP 10/20; joint median 0.749, RMS 0.358,
   9/18 and 15/18, NEHRP 8/18. Surface-only with model error 0.40 is the recommended setting; the joint method was
