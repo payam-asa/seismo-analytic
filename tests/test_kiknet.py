@@ -345,3 +345,14 @@ def test_select_stations_cli_excludes_earlier_selection(tmp_path, monkeypatch):
     assert r.returncode == 0, r.stderr
     st = pd.read_csv(tmp_path / "new" / "stations.csv")
     assert "AAAH02" not in set(st["station"]) and len(st) >= 1
+
+
+def test_count_true_with_missing_station_rows():
+    """Summary counts stay counts when some stations have no result (object column of numpy booleans)."""
+    import validate_kiknet as vk
+    df = pd.DataFrame([dict(station="A", ok=np.float64(1) < 2), dict(station="B", ok=np.float64(1) < 2),
+                       dict(station="C", note="borehole depth missing"), dict(station="D", ok=np.float64(3) < 2)])
+    ok = df.dropna(subset=["ok"])
+    assert ok["ok"].dtype == object
+    assert vk.count_true(ok["ok"]) == 2
+    assert vk.count_true(pd.Series([True, False, True])) == 2

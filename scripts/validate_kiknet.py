@@ -73,6 +73,12 @@ def inside_repo(path: str) -> bool:
     return p == REPO or p.startswith(REPO + os.sep)
 
 
+def count_true(s: pd.Series) -> int:
+    """Number of True values. A column that also had empty rows (stations without a result) has object dtype
+    holding numpy booleans, and summing those gives a logical OR (True = 1) instead of a count."""
+    return int(sum(bool(v) for v in s if isinstance(v, (bool, np.bool_))))
+
+
 # ---------------------------------------------------------------- reading a station
 def station_dirs(data: str) -> dict:
     """{station: [files]} from one folder per station, or from a flat folder (grouped by the station code that
@@ -474,8 +480,8 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                   f"{ok['hv_vs_zhu_median_pct'].dropna().astype(float).median():.1f} %")
         print(f"{len(ok)} stations: median Vs30 ratio (inverted / log) {np.exp(np.median(lr)):.3f}, "
               f"RMS ln-error {np.sqrt(np.mean(lr ** 2)):.3f}, logged Vs30 inside P16-P84 at "
-              f"{int(ok['in_p16_p84'].sum())}, inside P5-P95 at {int(ok['in_p05_p95'].sum())}; same NEHRP class "
-              f"at {int(ok['nehrp_agree'].sum())} of {len(ok)}.")
+              f"{count_true(ok['in_p16_p84'])}, inside P5-P95 at {count_true(ok['in_p05_p95'])}; same NEHRP class "
+              f"at {count_true(ok['nehrp_agree'])} of {len(ok)}.")
         print(f"Mean probability given to the logged NEHRP class: {ok['p_logged_class'].astype(float).mean():.2f} "
               f"(1 = always right and certain); median P5-P95 width "
               f"{np.median(np.log(ok['vs30_p95'].astype(float) / ok['vs30_p05'].astype(float))):.2f} in ln units.")
@@ -487,7 +493,7 @@ def run(data: str, out: str, sensor: str = "surface", window: str = "S_coda", li
                 if c5 not in ok:
                     continue
                 lt = np.log(ok[f"median_tol{t:g}"].astype(float) / ok["vs30_log"].astype(float))
-                print(f"  {t:<5g} {int(ok[c16].sum()):>8} / {len(ok):<6} {int(ok[c5].sum()):>7} / {len(ok):<6} "
+                print(f"  {t:<5g} {count_true(ok[c16]):>8} / {len(ok):<6} {count_true(ok[c5]):>7} / {len(ok):<6} "
                       f"{ok[f'width_tol{t:g}'].astype(float).median():>12.2f} "
                       f"{ok[f'p_logged_tol{t:g}'].astype(float).mean():>20.2f} {np.sqrt(np.mean(lt ** 2)):>14.3f}")
     if make_figures and len(ok):
