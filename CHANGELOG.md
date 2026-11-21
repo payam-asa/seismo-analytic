@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- App, tab 4 earthquake mode: K-NET/KiK-net files are recognised and 'Min pre-P noise' 5 s / 'Pre-P noise ends
+  before P' 1 s become the defaults (as in the command line); when no record passes, the message names the
+  actual reason (e.g. pre-P noise too short) instead of asking to fill in P and S.
+- App, tab 5: 'Curve to invert' no longer stays on 'Upload a curve' after tab 4 is switched to Earthquake (the
+  choice remembered while no curve existed moves to the EHVSR curve once it appears).
 - App: plots keep a white background (plotly_white, Streamlit chart theme off) so they stay readable when the
   app or macOS is in dark mode.
 - App, tab 5 inversion: **validated method as the default** (3, 4 and 5 layers pooled, wide limits, Vs30 model

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import warnings
 from dataclasses import replace
 
@@ -44,6 +45,7 @@ MOTION_COLORS = {"acceleration": "#222222", "velocity": "#1f4fd1", "displacement
 INV_METHODS = ["Validated: 3, 4 and 5 layers pooled, wide limits, Vs30 model error (tested on 20 KiK-net sites)",
                "Custom limits: one parametrisation (Thailand Table 1, wide, or your own / MASW-constrained)"]
 INV_LAYERS = (3, 4, 5)
+NIED_FILE = re.compile(r"\.(EW|NS|UD)[12]?$", re.I)   # K-NET / KiK-net ASCII (triggered records)
 SOFT_P16 = 400.0     # m/s: the 68 % range reaches soft soil -> soft-site warning (KiK-net step-5 finding)
 STIFF_MEDIAN = 600.0  # m/s: possibly rock -> class-B underestimate note (KiK-net step-5 finding)
 
@@ -760,11 +762,15 @@ with tab_hv:
             c1, c2, c3, c4 = st.columns(4)
             s_len = c1.number_input("S window length (s)", 10.0, 300.0, 60.0, key="h_slen")
             snr = c2.number_input("Min spectral SNR", 1.0, 20.0, 5.0, key="h_snr")
-            p_pad = c3.number_input("Pre-P noise ends before P (s)", 0.0, 30.0, 5.0, key="h_ppad")
-            n_min = c4.number_input("Min pre-P noise (s)", 2.0, 120.0, 20.0, key="h_nmin",
+            nied = bool(records) and all(any(NIED_FILE.search(str(s)) for s in (r.source or [])) for r in records)
+            p_pad = c3.number_input("Pre-P noise ends before P (s)", 0.0, 30.0, 1.0 if nied else 5.0, key="h_ppad")
+            n_min = c4.number_input("Min pre-P noise (s)", 2.0, 120.0, 5.0 if nied else 20.0, key="h_nmin",
                                     help="Triggered strong-motion records (K-NET, KiK-net) start only ~15 s before "
                                          "the trigger: use 5 s and 'Pre-P noise ends before P' 1 s. Frequencies "
                                          "below 3 / (noise length) are masked automatically.")
+            if nied and (n_min > 5.0 or p_pad > 1.0):
+                st.info("K-NET/KiK-net records start only ~15 s before the trigger: 'Min pre-P noise' 5 s and "
+                        "'Pre-P noise ends before P' 1 s are recommended (otherwise most records are rejected).")
     cfg = HVSRConfig(h_combine=hcomb, azimuth_deg=h_az, rot_step_deg=rot_step, rot_percentile=rot_pp, ko_b=ko_b,
                      f_min=fmin, f_max=min(fmax, 0.45 * min(r.fs for r in records)),
                      peak_fmin=pfmin, peak_fmax=pfmax, peak_amin=amin, min_curves=int(mincur),
@@ -971,7 +977,18 @@ with tab_hv:
                                f"# EHVSR per-event report; seismoanalytic {__version__}\n" + ev_df.to_csv(index=False),
                                file_name="ehvsr_per_event_report.csv", key="ev_report_dl")
         if not by_win:
-            st.info("No usable record yet: fill in P and S for at least one record.")
+            reasons = [r["reason"] for r in ev_rows if r["status"] == "rejected"]
+            n_noise = sum(r.startswith("pre-P noise") for r in reasons)
+            n_nops = sum(r.startswith("no P/S") for r in reasons)
+            if not ev_rows or n_nops == len(reasons):
+                st.info("No usable record yet: fill in P and S for at least one record.")
+            elif n_noise >= len(reasons) / 2:
+                st.warning(f"No record passed the checks: {n_noise} of {len(reasons)} were rejected because the "
+                           f"noise before P is shorter than 'Min pre-P noise' ({cfg.noise_min_s:g} s). Triggered "
+                           "strong-motion records (K-NET, KiK-net) start only ~15 s before the trigger: in the "
+                           "settings above set 'Min pre-P noise' to 5 s and 'Pre-P noise ends before P' to 1 s.")
+            else:
+                st.warning("No record passed the checks: see the reasons in the per-event report above.")
 
     ref_curves = []
     if results:
@@ -1436,7 +1453,17 @@ with tab_diff:
     inv_src["Upload a curve (CSV: freq_Hz, hv, and sigma_ln or std)"] = ("CSV", None, None)
     names = list(inv_src)
     pref = next((i for i, n in enumerate(names) if "EHVSR" in n), 0)
-    src = st.selectbox("Curve to invert", names, index=pref, key="inv_src",
+    # The choice is remembered between reruns. When the list gains curves (e.g. after switching tab 4 to
+    # Earthquake) and the remembered choice was the only option then, or a curve that no longer exists, move it to
+    # the preferred curve instead of staying on "Upload a curve".
+    prev_names = st.session_state.get("_inv_src_names")
+    cur = st.session_state.get("inv_src")
+    if cur is not None and (cur not in names or (prev_names is not None and len(prev_names) == 1
+                                                 and len(names) > 1 and cur == prev_names[0])):
+        st.session_state["inv_src"] = names[pref]
+    st.session_state["_inv_src_names"] = names
+    src = st.selectbox("Curve to invert", names, index=None if "inv_src" in st.session_state else pref,
+                       key="inv_src",
                        help="The forward model is for earthquake (S-wave) H/V, so an EHVSR curve from tab 4 "
                             "(method Earthquake) is preferred.")
     kind, s_, d_ = inv_src[src]
