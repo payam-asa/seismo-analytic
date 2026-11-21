@@ -7,8 +7,8 @@
   actual reason (e.g. pre-P noise too short) instead of asking to fill in P and S.
 - App, tab 5: 'Curve to invert' no longer stays on 'Upload a curve' after tab 4 is switched to Earthquake (the
   choice remembered while no curve existed moves to the EHVSR curve once it appears).
-- App: plots keep a white background (plotly_white, Streamlit chart theme off) so they stay readable when the
-  app or macOS is in dark mode.
+- App: plots follow the app's mode: Streamlit's usual chart style in light mode; a white figure background in
+  dark mode only, so the black and grey curves stay readable (`chart()` helper).
 - App, tab 5 inversion: **validated method as the default** (3, 4 and 5 layers pooled, wide limits, Vs30 model
   error σ = 0.40, the setting tested on 20 KiK-net sites); custom limits (Thailand Table 1, wide 3/4/5-layer presets,
   own or MASW-constrained limits) as the second option, marked as not validated. Ranges shown as 68 % and 90 %

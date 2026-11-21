@@ -10,7 +10,6 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.io as pio
 import streamlit as st
 from plotly.colors import sample_colorscale
 from plotly.subplots import make_subplots
@@ -36,9 +35,6 @@ from seismoanalytic.spectra import (SMOOTHERS, TAPERS, fourier, log_grid, smooth
 from seismoanalytic.synthetic import noise_with_resonance
 
 st.set_page_config(page_title="Seismo Analytic", page_icon="〰️", layout="wide")
-# Plots keep a white background (like a figure in a paper) in light AND dark mode: their curves, labels and
-# reference lines are drawn in black and grey, which would vanish on Streamlit's dark chart theme.
-pio.templates.default = "plotly_white"
 COLORS = {"E": "#1f77b4", "N": "#2ca02c", "Z": "#d62728"}
 COMP_NAMES = {"N": "North-South", "E": "East-West", "Z": "Z (Vertical)"}
 MOTION_COLORS = {"acceleration": "#222222", "velocity": "#1f4fd1", "displacement": "#d62728"}
@@ -48,6 +44,22 @@ INV_LAYERS = (3, 4, 5)
 NIED_FILE = re.compile(r"\.(EW|NS|UD)[12]?$", re.I)   # K-NET / KiK-net ASCII (triggered records)
 SOFT_P16 = 400.0     # m/s: the 68 % range reaches soft soil -> soft-site warning (KiK-net step-5 finding)
 STIFF_MEDIAN = 600.0  # m/s: possibly rock -> class-B underestimate note (KiK-net step-5 finding)
+
+
+def chart(where, fig) -> None:
+    """Show a Plotly figure. Light mode: Streamlit's usual chart style. Dark mode: the figure gets a white
+    background (like a figure in a paper), because its curves, labels and reference lines are drawn in black and
+    grey, which would vanish on Streamlit's dark chart theme."""
+    try:
+        dark = st.context.theme.type == "dark"
+    except AttributeError:                      # older Streamlit: no theme information
+        dark = False
+    if dark:
+        fig.update_layout(template="plotly_white", paper_bgcolor="white", plot_bgcolor="white",
+                          font_color="#262730")
+        where.plotly_chart(fig, width="stretch", theme=None)
+    else:
+        where.plotly_chart(fig, width="stretch")
 
 
 def limits_table(b: dict) -> pd.DataFrame:
@@ -375,7 +387,7 @@ with tab_data:
                               legend=dict(x=0.99, xanchor="right", y=1.0, yanchor="bottom", orientation="h"))
         else:
             fig.update_layout(height=520, showlegend=False, margin=dict(l=40, r=10, t=10, b=40))
-        st.plotly_chart(fig, width="stretch", theme=None)
+        chart(st, fig)
         if show_fft and overlay:
             fo = go.Figure()
             for c in "NEZ":
@@ -391,7 +403,7 @@ with tab_data:
                              xaxis=dict(type="log", title="Frequency (Hz)"),
                              yaxis=dict(type="log", title="Fourier amplitude", exponentformat="power"),
                              margin=dict(l=50, r=10, t=40, b=40), legend=dict(x=0.01, y=0.01, yanchor="bottom"))
-            st.plotly_chart(fo, width="stretch", theme=None)
+            chart(st, fo)
         if show_fft:
             pk_df = pd.DataFrame(peak_rows)
             show_pk = pk_df.copy()
@@ -429,7 +441,7 @@ with tab_data:
         fig.update_xaxes(title_text="Time (s)", row=3, col=1)
         fig.update_layout(height=620, showlegend=False, margin=dict(l=60, r=10, t=30, b=40),
                           title=dict(text=f"{COMP_NAMES[comp]} · {rk.label}", font=dict(size=14)))
-        st.plotly_chart(fig, width="stretch", theme=None)
+        chart(st, fig)
         pk = {q: float(np.max(np.abs(mo[q]))) for q in QUANTITIES}
         m = st.columns(3)
         m[0].metric(f"PGA ({un['acceleration']})", f"{pk['acceleration']:.4g}")
@@ -545,7 +557,7 @@ with tab_gm:
         if ylog:
             fig.update_yaxes(type="log", row=1, col=j)
     fig.update_layout(height=430, margin=dict(l=40, r=10, t=40, b=40), legend=dict(orientation="h", y=-0.25))
-    st.plotly_chart(fig, width="stretch", theme=None)
+    chart(st, fig)
     st.caption(f"{damp * 100:g} % damping, {n_per} periods from {t_min:g} to {t_max:g} s. Solid = pseudo spectra "
                "(PSA = ω²·SD, PSV = ω·SD); dashed = true peaks SA, SV. Geometric mean = √(NS·EW) at each period, "
                "as recorded; envelope = max(NS, EW). GMRot curves are SA and appear in the acceleration panel only.")
@@ -563,7 +575,7 @@ with tab_gm:
                        line=dict(color="gray", width=1.2, dash="dot"))])
         fig.update_layout(xaxis=dict(type="log", title="Period (s)"), yaxis=dict(title=f"SA ({ua})"), height=420,
                           margin=dict(l=40, r=10, t=10, b=40), legend=dict(x=0.99, xanchor="right", y=0.99))
-        c1.plotly_chart(fig, width="stretch", theme=None)
+        chart(c1, fig)
         key_T = [t for t in (0.01, 0.1, 0.2, 0.3, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0) if t_min <= t <= t_max]
         li = lambda y: np.interp(np.log(key_T), np.log(periods), y)  # noqa: E731
         kt = {"Geometric mean": li(hs["Geometric mean"]["SA"]), "GMRotD50": li(hs["GMRotD50"]["SA"]),
@@ -611,7 +623,7 @@ with tab_gm:
     fig.update_yaxes(title_text="Normalised Arias", range=[0, 1.03], row=2, col=1)
     fig.update_xaxes(title_text="Time (s)", row=2, col=1)
     fig.update_layout(height=540, margin=dict(l=50, r=10, t=10, b=40), legend=dict(orientation="h", y=-0.15))
-    st.plotly_chart(fig, width="stretch", theme=None)
+    chart(st, fig)
     st.caption(f"Orange dashed = ±{thr_g:g} g bracketed-duration threshold; dotted lines = 5, 75 and 95 % of the "
                "Arias intensity (significant durations D5–75 and D5–95).")
 
@@ -693,7 +705,7 @@ with tab_spec:
         fig = go.Figure([go.Scatter(x=grid, y=spec[c], name=COMP_NAMES[c], line=dict(color=COLORS[c])) for c in "NEZ"])
         fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"), yaxis=dict(type="log", title="Amplitude"),
                           height=480, margin=dict(l=40, r=10, t=10, b=40))
-        st.plotly_chart(fig, width="stretch", theme=None)
+        chart(st, fig)
         tdesc = f"cosine (Tukey) taper, {tap_frac * 100:g} % of the window" if tap_kind.startswith("Cosine") else \
             ("no taper" if tap_kind.startswith("None") else f"{tap_kind} window")
         st.caption(f"Smoothed Fourier amplitude (Konno–Ohmachi b = {b:g}), normalised by √(window length); {tdesc}"
@@ -706,7 +718,7 @@ with tab_spec:
                                         line=dict(color="#444", width=2)))
             ftap.update_layout(height=220, margin=dict(l=40, r=10, t=10, b=40), xaxis_title="Time (s)",
                                yaxis=dict(title="Weight", range=[0, 1.05]))
-            st.plotly_chart(ftap, width="stretch", theme=None)
+            chart(st, ftap)
 
 # ------------------------------------------------------------------ 3. HVSR
 with tab_hv:
@@ -842,7 +854,7 @@ with tab_hv:
                                      opacity=0.12 if k % 2 else 0.2, line_width=0)
                 fig_at.update_layout(height=280, margin=dict(l=10, r=10, t=10, b=10), xaxis_title="time (s)",
                                      legend=dict(orientation="h", y=1.12))
-                st.plotly_chart(fig_at, width="stretch", theme=None)
+                chart(st, fig_at)
         if curves:
             results["MHVSR"] = (site_stats(curves, cfg.noise_win_s, cfg), cfg.noise_win_s)
     else:
@@ -933,7 +945,7 @@ with tab_hv:
             fig.add_vline(x=ts_, line=dict(color="crimson", width=2), annotation_text="S", annotation_position="bottom right")
         fig.update_xaxes(title_text="Time (s)", row=2, col=1)
         fig.update_layout(height=380, showlegend=False, margin=dict(l=40, r=10, t=10, b=40))
-        st.plotly_chart(fig, width="stretch", theme=None)
+        chart(st, fig)
         st.caption("Grey = pre-P noise used for the SNR test; orange = S window; S + coda runs from S to the end.")
         by_win, win_len, ev_rows, ev_ix = {}, {}, [], {}
         for i, row in zip(use, tbl.itertuples(index=False)):
@@ -1080,7 +1092,7 @@ with tab_hv:
                           yaxis=dict(title="H/V amplitude", range=[0, 1.1 * y_top]),
                           height=520, margin=dict(l=50, r=10, t=10, b=40),
                           legend=dict(x=1.01, y=1.0, xanchor="left", font=dict(size=11)))
-        st.plotly_chart(fig, width="stretch", theme=None)
+        chart(st, fig)
         if ref_curves:
             rows_r = []
             for rc in ref_curves:
@@ -1222,7 +1234,7 @@ with tab_hv:
                                   yaxis=dict(title="Azimuth (° clockwise from N)", dtick=30),
                                   height=430, margin=dict(l=50, r=10, t=10, b=40), legend=dict(x=0.01, y=1.08,
                                                                                            orientation="h"))
-            st.plotly_chart(fig, width="stretch", theme=None)
+            chart(st, fig)
             fa = az_st["f0_all"]
             m = st.columns(4)
             m[0].metric("f0, all azimuths (Hz)", f"{fa['f0_lnmean_Hz']:.3f}" if np.isfinite(fa["f0_lnmean_Hz"])
@@ -1330,7 +1342,7 @@ with tab_hv:
                               plot_bgcolor="white",
                               height=480, margin=dict(l=50, r=10, t=10, b=40),
                               legend=dict(x=0.01, y=1.06, orientation="h"))
-            st.plotly_chart(fig, width="stretch", theme=None)
+            chart(st, fig)
             sp_tb = pd.DataFrame({"station": stas, "lat": ll[:, 0], "lon": ll[:, 1],
                                   "f0_mean_curve_Hz": [sta_res[s_]["f0_Hz"] for s_ in stas],
                                   "f0_windows_lnmean_Hz": [sta_res[s_]["f0_curves_lnmean_Hz"] for s_ in stas],
@@ -1415,7 +1427,7 @@ with tab_diff:
         fig.update_layout(xaxis=dict(type="log", title="Frequency (Hz)"), yaxis=dict(title="H/V (diffuse field)"),
                           height=460, margin=dict(l=50, r=10, t=10, b=40), legend=dict(x=0.01, y=1.1,
                                                                                     orientation="h"))
-        st.plotly_chart(fig, width="stretch", theme=None)
+        chart(st, fig)
         df_out = pd.DataFrame({"freq_Hz": dres["freqs"], "hv_diffuse_field": dres["hv"],
                                "per_window_lo": dres["lo"], "per_window_hi": dres["hi"],
                                "per_window_sigma_ln": dres["sigma_ln"]})
@@ -1684,7 +1696,7 @@ with tab_diff:
                               margin=dict(l=50, r=10, t=30, b=40), legend=dict(x=0.01, y=1.1, orientation="h"))
             st.markdown(f"**{src}: observed curve and the fitted curves of accepted models, coloured by Vs30** "
                         f"(shaded: fitted band; dashed: observed f0{'; best layering: ' + str(nl) + ' layers' if validated else ''})")
-            st.plotly_chart(fig, width="stretch", theme=None)
+            chart(st, fig)
             # Vs, Vp and density profiles
             zmax = float(min(400.0, max(200.0, 1.3 * sum(b for _, b in bounds_p["h"]))))
             lim_lab = f"wide, {nl} layers" if validated else f"group {group}"
@@ -1714,7 +1726,7 @@ with tab_diff:
             fig.update_yaxes(autorange=False, range=[zmax, 0])
             fig.update_layout(height=620, margin=dict(l=50, r=10, t=40, b=40),
                               legend=dict(x=0.01, y=-0.12, orientation="h"))
-            st.plotly_chart(fig, width="stretch", theme=None)
+            chart(st, fig)
             # Vs30 distribution and misfit vs Vs30
             c1, c2 = st.columns(2)
             fig = go.Figure(go.Histogram(x=v_rep, nbinsx=50, marker_color="steelblue", name="Vs30"))
@@ -1732,7 +1744,7 @@ with tab_diff:
             c1.markdown(f"**Vs30 distribution** (accepted models{' of all kept layerings' if validated else ''}"
                         f"{f', with model error σ = {vs30_sig:.2f}' if vs30_sig > 0 else ''}): median "
                         f"{rep['vs30_median']:.0f} (orange), best model {ir['vs30_best']:.0f} (red dashed)")
-            c1.plotly_chart(fig, width="stretch", theme=None)
+            chart(c1, fig)
             fig = go.Figure()
             okc = np.isfinite(ir["cloud_misfit"])
             fig.add_trace(go.Scattergl(x=ir["cloud_vs30"][okc], y=ir["cloud_misfit"][okc], mode="markers",
@@ -1744,7 +1756,7 @@ with tab_diff:
                               margin=dict(l=50, r=10, t=30, b=40), legend=dict(x=0.01, y=1.1, orientation="h"))
             c2.markdown(f"**Misfit against Vs30**{f' ({nl}-layer models)' if validated else ''} "
                         "(a flat floor = Vs30 poorly constrained)")
-            c2.plotly_chart(fig, width="stretch", theme=None)
+            chart(c2, fig)
             keep = slice(0, 5000)
             acc_df = pd.DataFrame({**{f"h{j + 1}_m": mods["h"][keep, j] for j in range(nl)},
                                    **{f"vs{j + 1}": mods["vs"][keep, j] for j in range(nl + 1)},
