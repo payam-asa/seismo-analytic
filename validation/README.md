@@ -79,7 +79,7 @@ spectra before smoothing, like hvsrpy; Seismo Analytic is run with that order an
 5 % cosine taper equals a 10 % Tukey taper here. The app's HVSR tab can overlay any `.hv` file
 ("Reference curves to overlay").
 
-## KiK-net: inverted Vs30 against PS logging (prepared, waiting for NIED data)
+## KiK-net: inverted Vs30 against PS logging
 
 `scripts/validate_kiknet.py` inverts EHVSR curves of KiK-net stations (≥ 3 events each) and compares the Vs30
 range with the Vs30 of each station's PS-logging profile; it also compares f0 with the theoretical H/V of the
@@ -105,6 +105,52 @@ our curve, the theoretical curve of the logged profile and Zhu et al.'s curve pe
 
     python scripts/select_kiknet_stations.py --db ~/kik_data/site_db.xlsx --out ~/kik_data
     python scripts/validate_kiknet.py --data ~/kik_data --stations ~/kik_data/stations.csv --sensor joint --zhu ~/kik_data/zhu_hvsr
+
+### Results on real data (development set, then a pre-registered test)
+
+**Development (12 stations above, Nov 2026).** Real records exposed problems the synthetic test could not:
+NIED header origin times are rounded to the whole minute, so theoretical P/S times were off by up to ±30 s (now P
+is picked on the record with a causal filter and S = P + iasp91 S−P); a 40 m/s lower search limit biased Vs30 low
+at sites with thin soft layers (back to 80 m/s); and the acceptance tolerance alone gave ranges much narrower than
+the real errors, because a 1-D model cannot represent non-1-D sites. The method therefore pools 3-, 4- and 5-layer
+models and adds an explicit lognormal **Vs30 model error** (`--vs30-sigma`, `widen_vs30`): σ = 0.30 (ln units) with
+surface + borehole H/V and the surface/borehole ratio (joint), σ = 0.40 with surface H/V only. These values were
+chosen so that about 68 % of the 12 logged Vs30 values fall inside the P16–P84 range.
+
+**Independent test (step 5, 20 new stations, 21 Nov 2026).** The method, the two commands and the event rule were
+frozen and committed in [`docs/kiknet_validation_protocol.md`](../docs/kiknet_validation_protocol.md) **before** any
+test record was downloaded. Twenty stations not used in development were chosen by the same rule (6 each of NEHRP
+B, C, D, plus 2 class-E sites); 15 records per station (11 and 3 where fewer exist; 284 in total). Each command was
+run once (code efb6475). Results as they came out (ratio = inverted median / logged Vs30):
+
+| | Joint (18 stations, boreholes ≤ 600 m) | Surface H/V only (20 stations) | Expected |
+|---|---|---|---|
+| Median ratio | 0.749 | 0.928 | ≈ 1 |
+| RMS ln-error | 0.358 | 0.364 | |
+| Logged Vs30 inside P16–P84 | 9 / 18 (50 %) | 17 / 20 (85 %) | ≈ 68 % |
+| Logged Vs30 inside P5–P95 | 15 / 18 (83 %) | 19 / 20 (95 %) | ≈ 90 % |
+| Same NEHRP class | 8 / 18 | 10 / 20 | |
+| Mean probability given to the logged class | 0.46 | 0.43 | |
+| f0 against Zhu et al. (2020), median difference | 2.5 % | 2.5 % | |
+
+What this shows:
+
+- **Surface H/V only (the case of most stations, e.g. without a borehole) generalises:** nearly unbiased, and the
+  σ = 0.40 ranges are honest to conservative. This is the recommended setting.
+- **The joint method did not generalise:** on new stations it is biased low (−25 %) and its σ = 0.30 ranges are too
+  narrow. Its development result (median 0.92, 8/12 inside P16–P84) came from tuning on 12 stations. It is kept as an
+  option, with this result stated; any recalibration is a new method and needs new test stations.
+- **Known weak spots:** stiff class-B sites are underestimated by both methods (all six, by about 20–40 %), and
+  surface H/V overestimates very soft sites (three of the four sites with logged Vs30 < 250 m/s, by 1.6–2.5×): thin
+  soft surface layers barely affect the surface H/V curve, while they control Vs30. Where a shallow profile is
+  known (MASW, borehole), it should constrain the top layers.
+- **Processing reproduces published curves:** f0 within 2.5 % (median) and curves within 12.3 % of Zhu et al.
+- Logged-profile theoretical f0 differs from the observed f0 by a median 27–31 %: many sites are not 1-D.
+
+Only summary statistics are given here (NIED data policy, see above); the full protocol and the record of the test
+are in `docs/kiknet_validation_protocol.md`.
+
+### Synthetic self-test
 
 Two findings from the synthetic self-test (`--synthetic N`, stations with known profiles written as NIED files):
 

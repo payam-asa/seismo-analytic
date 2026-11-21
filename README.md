@@ -62,6 +62,13 @@ Seismo Analytic is checked against hvsrpy 2.1 on synthetic records and on open, 
 give the same f0 and agree to a few hundredths of a per cent on the mean H/V curve. Details, figures and how to
 reproduce them: [`validation/README.md`](validation/README.md).
 
+The Vs30 inversion is checked against measured (PS-logging) Vs30 at KiK-net stations in Japan: tuned on 12
+stations, then tested once on 20 new stations under a protocol fixed before the test data were downloaded. With
+surface H/V only, the median ratio inverted / measured Vs30 was 0.93 and the measured value fell inside the
+reported 68 % range at 17 of 20 stations (90 % range: 19 of 20). The joint surface + borehole method was biased low
+on the new stations (median 0.75; 9 of 18 inside the 68 % range). Soft sites (Vs30 < 250 m/s) can be overestimated
+from surface H/V alone. Details: [`validation/README.md`](validation/README.md).
+
 ```bash
 pip install hvsrpy ipython matplotlib
 python scripts/validate_hvsrpy.py

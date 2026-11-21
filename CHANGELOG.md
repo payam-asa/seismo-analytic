@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- KiK-net step 5 (pre-registered test, 20 new stations, run once each on efb6475): surface-only median ratio 0.928,
+  RMS ln-error 0.364, 17/20 inside P16-P84, 19/20 inside P5-P95, NEHRP 10/20; joint median 0.749, RMS 0.358,
+  9/18 and 15/18, NEHRP 8/18. Surface-only with model error 0.40 is the recommended setting; the joint method was
+  biased low on new stations. Results in `docs/kiknet_validation_protocol.md`, summary in `validation/README.md`
+  and the README.
+- `validate_kiknet.py`: summary counts were printed as 1 when some stations had no result (object column of numpy
+  booleans summed as a logical OR); `count_true` fixes the printing only.
 - Step 4b, surface-only benchmark (12 KiK-net sites, 3/4/5 layers): median ratio 1.04, RMS ln-error 0.43
   (0.21 without SZOH42 and TCGH16, whose thin 50-80 m/s top layers surface H/V cannot resolve: 3.1x and 2.1x too
   high); acceptance tolerance has no effect. Calibrated Vs30 model error 0.40 (10/12 inside 68 % and 90 %).
