@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- App, tabs 4 and 5: when KiK-net surface and borehole records are both uploaded, only the surface records are
+  selected by default (a borehole H/V mixed into the same curve acts as outliers and flattens the peak).
 - App, tab 4 earthquake mode: K-NET/KiK-net files are recognised and 'Min pre-P noise' 5 s / 'Pre-P noise ends
   before P' 1 s become the defaults (as in the command line); when no record passes, the message names the
   actual reason (e.g. pre-P noise too short) instead of asking to fill in P and S.

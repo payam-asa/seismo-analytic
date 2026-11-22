@@ -62,6 +62,15 @@ def chart(where, fig) -> None:
         where.plotly_chart(fig, width="stretch")
 
 
+def surface_default(recs) -> list:
+    """Default record selection: all records, but only the surface ones when KiK-net surface and borehole
+    records of the same upload are both present (one H/V curve must come from one sensor)."""
+    pos = [getattr(r, "position", "") for r in recs]
+    if "surface" in pos and "borehole" in pos:
+        return [i for i, p in enumerate(pos) if p != "borehole"]
+    return list(range(len(recs)))
+
+
 def limits_table(b: dict) -> pd.DataFrame:
     """Search limits as an editable table: one row per layer plus the half-space."""
     n = len(b["h"])
@@ -801,8 +810,13 @@ with tab_hv:
         cfg.eq_windows, cfg.snr_min, cfg.p_pad_s = {"S": s_len, "S_coda": None}, snr, p_pad
         cfg.noise_min_s = n_min
 
-    use = st.multiselect("Records to use", range(len(records)), default=list(range(len(records))),
+    use_default = surface_default(records)
+    use = st.multiselect("Records to use", range(len(records)), default=use_default,
                          format_func=lambda i: labels[i])
+    if len(use_default) < len(records):
+        st.caption("KiK-net surface and borehole records were uploaded: only the surface records are selected. A "
+                   "borehole sensor sees a different H/V; mixed into one curve, its records act as outliers and "
+                   "flatten the peak. Add them only to study the borehole curve on its own.")
     results = {}
     summary_rows = st.session_state.setdefault("summary_rows", {})
     if mode.startswith("Ambient"):
@@ -1393,7 +1407,7 @@ with tab_diff:
     df_pmin = c3.number_input("Peak search from (Hz)", 0.01, 10.0, 0.1, key="df_pmin")
     df_pmax = c4.number_input("Peak search to (Hz)", 0.5, 100.0, 20.0, key="df_pmax")
     df_use = st.multiselect("Records to use (their windows are pooled: one site)", range(len(records)),
-                            default=list(range(len(records))), format_func=lambda i: labels[i], key="df_use")
+                            default=surface_default(records), format_func=lambda i: labels[i], key="df_use")
     df_cfg = HVSRConfig(ko_b=df_b, f_min=df_fmin, f_max=min(df_fmax, 0.45 * min(r.fs for r in records)),
                         peak_fmin=df_pmin, peak_fmax=df_pmax, noise_win_s=df_win, noise_overlap=df_ovl, **df_at)
     dres = diffuse_cached(tuple(proc[i] for i in df_use), tuple(records[i].fs for i in df_use), df_cfg,
