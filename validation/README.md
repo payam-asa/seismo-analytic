@@ -83,9 +83,11 @@ spectra before smoothing, like hvsrpy; Seismo Analytic is run with that order an
 
 `scripts/validate_kiknet.py` inverts EHVSR curves of KiK-net stations (≥ 3 events each) and compares the Vs30
 range with the Vs30 of each station's PS-logging profile; it also compares f0 with the theoretical H/V of the
-logged profile. NIED waveform files stay outside this repository, and so do the results: NIED's data policy
-counts derived data as NIED data and prohibits redistribution, so results are written to `DATA/results` and
-`validation/kiknet_*` is git-ignored. Only results NIED agrees to may be published here.
+logged profile. NIED's terms of use prohibit redistributing their data files (waveforms and hypocentre
+information), so no NIED file is included here: users download the records from NIED themselves. The per-record
+output files are written to `DATA/results` and `validation/kiknet_*` is git-ignored; summary statistics and
+per-station Vs30 ratios are reported below and in `docs/kiknet_validation_protocol.md`, as in a paper. Data: NIED
+(2019), https://doi.org/10.17598/NIED.0004.
 
 **Stations.** `scripts/select_kiknet_stations.py` chooses them from the site database of Zhu et al. (2020)
 (download it yourself; CC BY 4.0) by a fixed rule: KiK-net, logged Vs30, no Vs inversion in the profile, borehole
