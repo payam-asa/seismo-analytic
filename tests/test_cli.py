@@ -52,8 +52,8 @@ def test_hvsr_noise_batch_outputs(data, tmp_path):
     assert s.loc["STA2", "f0_Hz"] == pytest.approx(3.0, rel=0.06)
     curve = pd.read_csv(out / "STA1_HH_hvsr.csv", comment="#")
     assert {"freq_Hz", "hv_lognormal_mean", "sigma_ln"} <= set(curve.columns)
-    assert (out / "STA1_HH.hv").read_text().startswith("# GEOPSY output version 1.1")
-    used = json.loads((out / "settings_used.json").read_text())
+    assert (out / "STA1_HH.hv").read_text(encoding="utf-8").startswith("# GEOPSY output version 1.1")
+    used = json.loads((out / "settings_used.json").read_text(encoding="utf-8"))
     assert used["hvsr_config"]["anti_trigger"] == "rms"
 
 
@@ -70,7 +70,7 @@ def test_settings_file_from_app_is_applied_and_cli_wins(data, tmp_path):
     out = tmp_path / "res"
     assert main(["hvsr", str(data / "STA1"), "--settings", str(sf), "--ko-b", "30", "--out", str(out),
                  "--quiet"]) == 0
-    cfg = json.loads((out / "settings_used.json").read_text())["hvsr_config"]
+    cfg = json.loads((out / "settings_used.json").read_text(encoding="utf-8"))["hvsr_config"]
     assert cfg["h_combine"] == "quadratic" and cfg["noise_win_s"] == 60.0 and cfg["ko_b"] == 30.0
     assert cfg["combine_before_smoothing"] is True
 
