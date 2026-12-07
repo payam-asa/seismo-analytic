@@ -37,7 +37,7 @@ def test_nan_and_arrays_are_not_saved():
 
 
 def test_keys_exist_in_app():
-    app = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seismoanalytic", "webapp", "app.py")).read()
+    app = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seismoanalytic", "webapp", "app.py"), encoding="utf-8").read()
     def present(k):
         if f'key="{k}"' in app:
             return True

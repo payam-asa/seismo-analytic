@@ -2,11 +2,14 @@ cff-version: 1.2.0
 message: "If you use Seismo Analytic in your research, please cite it as below."
 title: "Seismo Analytic: open tools for HVSR site characterisation and ground-motion intensity measures"
 type: software
+abstract: "Python library, command line and Streamlit web app for horizontal-to-vertical spectral ratios from earthquakes and ambient noise (lognormal statistics, Cox et al. 2020 window rejection, SESAME criteria), diffuse-field H/V inversion for Vs30 ranges validated on KiK-net stations, and ground-motion intensity measures (GMRotD50/I50, response spectra, Arias intensity, durations)."
 authors:
   - family-names: Asadinia
     given-names: Payam
-version: 0.1.0
-date-released: 2026-11-08
+    orcid: "https://orcid.org/0009-0002-3953-6104"
+    email: payam.asadinia@gmail.com
+version: 0.2.0
+date-released: 2026-12-07
 license: MIT
 keywords:
   - HVSR

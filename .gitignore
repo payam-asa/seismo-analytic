@@ -13,7 +13,7 @@ scripts/_*.png
 *.bak*
 *.zip
 
-# NIED K-NET / KiK-net waveform files and results derived from them must not be redistributed (NIED data policy)
+# NIED K-NET / KiK-net data files must not be redistributed (NIED terms of use); per-record outputs kept out too
 validation/kiknet_*
 *.EW
 *.NS

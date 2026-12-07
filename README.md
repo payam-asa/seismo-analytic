@@ -76,14 +76,11 @@ python scripts/validate_centreport.py
 python scripts/validate_kiknet.py --synthetic 4 --sensor joint     # self-test of the KiK-net validation
 ```
 
-## Check against the z05 notebook
+## Developer scripts (need data that is not included)
 
-```bash
-python scripts/validate_station.py CMCA HN
-```
-
-Runs the package on one station of `~/SeismicData/z-Data_Aligned` and prints f0, A0 and SESAME results next to
-`z-HVSR_v05_all/HVSR_station_summary.csv`.
+`scripts/validate_station.py` and `scripts/eval_picks.py` compare the package with the author's research
+notebooks on station data that cannot be redistributed. They are kept for reproducibility of the development and
+do not run without that data (folder set by the environment variable `PYM_SEIS_DIR`).
 
 ## Command line
 
@@ -145,6 +142,11 @@ strong-motion records start only ~15 s before the trigger, hence `--noise-min 5 
   spectral ratio: application for a layered medium. GJI 186(1), 221–225.
   https://doi.org/10.1111/j.1365-246X.2011.05064.x
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
+
+## Contributing and support
+
+Questions, bug reports and suggestions: open an issue on GitHub. How to contribute code: see
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## How to cite
 
