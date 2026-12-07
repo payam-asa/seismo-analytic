@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-07)
+
+First public release.
 
 - App, tabs 4 and 5: when KiK-net surface and borehole records are both uploaded, only the surface records are
   selected by default (a borehole H/V mixed into the same curve acts as outliers and flattens the peak).

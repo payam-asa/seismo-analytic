@@ -143,6 +143,11 @@ strong-motion records start only ~15 s before the trigger, hence `--noise-min 5 
   https://doi.org/10.1111/j.1365-246X.2011.05064.x
 - SESAME (2004). Guidelines for the implementation of the H/V spectral ratio technique on ambient vibrations.
 
+## Contributing and support
+
+Questions, bug reports and suggestions: open an issue on GitHub. How to contribute code: see
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## How to cite
 
 See `CITATION.cff` (GitHub shows a "Cite this repository" button). A DOI will be added with the first archived release.
